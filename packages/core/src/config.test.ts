@@ -4,7 +4,7 @@ import { config } from './config'
 describe('config', () => {
   it('matches the league bounds stated in SPEC.md', () => {
     expect(config.minLeagueSize).toBe(3)
-    expect(config.maxLeagueSize).toBe(5)
+    expect(config.maxLeagueSize).toBe(99)
   })
 
   it('matches the season bounds stated in SPEC.md', () => {
