@@ -1,0 +1,274 @@
+# Movie League — Decisions
+
+Every significant choice, what else was on the table, and what it costs. Append as we go;
+don't rewrite history. Mistakes get their own section at the bottom — they're the most
+useful part of this file.
+
+---
+
+## Product
+
+### Invite links, not a friend graph
+**Chosen:** A league has an invite link and a short code. No friendship concept exists.
+**Alternatives:** Email invites; both; a full friend graph with requests and acceptance.
+**Why:** A 3–5 person league is people who already know each other. A friend graph needs
+request states, a discovery mechanism, privacy rules and UI — all to solve a problem a
+shared link solves. Links also become mobile deep links for free.
+**Cost:** Anyone holding the link can join until the league is full. Mitigated by code
+rotation and the member cap.
+
+### Commissioner model, not rotating prompts
+**Chosen:** The creator is commissioner and owns prompts, deadlines, and season shape.
+**Alternatives:** Narrow owner powers with everything rule-driven; members taking turns to
+pick prompts, with the league voting on extra rounds; a fully flat league.
+**Why:** The user asked for Music League's model, which people already understand. Rotating
+prompts would need a rotation order, a "your turn" notification path, and a handling rule for
+the person who doesn't pick in time.
+**Cost:** A competitor holds the whistle. Bounded by the restrictions below.
+
+### What the commissioner cannot do
+**Chosen:** No changing a prompt for a round that has opened; no changing scoring; no voting
+for others; no seeing votes or submitters before voting closes.
+**Why:** These are the powers that would let a competitor alter a contest already in progress.
+Keeping scoring a pure function of locked config and recorded results also keeps it testable.
+**What they CAN still do, acknowledged as a trust assumption:** extend a *live* voting
+deadline while competing in that round. If they know a friend hasn't voted yet, extending buys
+that vote. This is the same good-faith assumption as season length below, and it is deliberate
+— a hard rule would also block the legitimate "two people are travelling, give it a weekend"
+case. Extensions are visible to the whole league, which is the only check on it.
+
+### The commissioner is trusted on season length
+**Chosen:** The commissioner may add rounds mid-season and end a season early. The only
+mechanical limit is the hard cap of 8 counting rounds; the *timing* of either decision is
+unguarded.
+**Why:** The simulation found that a commissioner who ends the season when they're ahead and
+extends it when they're behind wins **33.1%** of seasons versus **25.8%** playing straight —
+worth about 7 percentage points. (That 25.8% baseline is a 4-player, *4*-round season with
+imperfect participation; the 29.4% quoted elsewhere is a 4-player, *6*-round season with full
+participation. Different simulations, not a contradiction.) The user's call was that this is a real friend group, the
+power is needed for real-life scheduling, and good faith can be assumed.
+**Cost:** Accepted and documented rather than defended against. If a league ever abuses it,
+the fix is to lock season length at round 1.
+
+### Roster locks at round 1
+**Chosen:** No joins, no leaves, no removals mid-season.
+**Alternatives:** Mid-season joins with zeroes behind them; joins that play but sit outside
+the season standings; average-points-per-round scoring to make latecomers comparable.
+**Why:** Simplest to reason about and strongest season integrity. Every alternative
+introduces a second class of member or breaks "highest total wins".
+**Cost:** A league that loses someone mid-season plays short. Mitigated by the commissioner's
+power to end a season early.
+
+### Submissions: hard blocks and a soft warning
+**Chosen:** Exact duplicates blocked in-round (naming the film). Films used in any earlier
+round of the league blocked. Click-through warning on shared director, top-billed actor, or
+TMDB collection.
+**Alternatives:** Allowing duplicates and merging them into one ballot entry; allowing them
+outright; a generic "unavailable" message; a wider or narrower overlap net.
+**Why:** Instant feedback at the only moment the user can act. Merging duplicates would add
+shared-entry scoring, split round wins, and an ambiguous skip penalty for a rare case.
+**Cost:** Blocking leaks which films are in the round — you can probe titles and learn what,
+never who. The overlap warning leaks more, by confirming a whole director or actor at once.
+Phrasing can't soften this: you already know your own pick's director, so any warning
+identifies them. Naming them costs nothing extra, so the copy names them.
+
+### Reactions are required, but collected during the watch window
+**Chosen:** Marking a film watched requires one line. Collected any time across the three
+weeks; prompted inline at voting for anything unmarked.
+**Alternatives:** Optional reactions; one reaction per round rather than per film; a rating
+or emoji instead of text.
+**Why:** The scoring punishes non-voting with a 0, so friction in front of a ballot is a
+direct scoring risk. Moving collection into the watch window means ballot night is pure
+ranking, and people write when they have something to say.
+**Cost:** Still a gate. Mitigated by autosave, a low minimum, and placeholder copy offering
+an escape hatch: *"One line is plenty — even just 'watched'. If you haven't seen it, leave
+this blank."* That copy also protects the integrity of the watched signal.
+
+### Chained rounds, never overlapping
+**Chosen:** Round N+1 opens when round N's voting closes.
+**Alternatives:** Fixed calendar dates with overlap allowed (Music League's model); fixed
+dates without overlap.
+**Why:** Exactly one active round per league, always. One state machine, one "what do I do
+next", no need to say which round a notification means.
+**Cost:** Extensions drift the season off the calendar. Acceptable for a friend group.
+
+---
+
+## Scoring
+
+### Rounds wait for 3 submissions rather than running thin
+**Chosen:** Auto-extend repeatedly until 3 films exist. Commissioner may cancel; a 30-day
+backstop expires the round (derived from the clock, not a stored cancellation).
+**Alternatives:** Extend once then cancel; extend once then run with 2; let non-submitters
+vote in a 2-film round.
+**Why:** A 2-film round is mathematically degenerate. With submissions from A and B only,
+non-submitters can't vote and neither A nor B may rank their own film, so each has exactly
+one film to rank: first place is worth 1. The result is **always 1–1**, every time — no
+winner, while consuming a month of the season.
+**Cost:** Unbounded extension could freeze a chained season. Hence both escape hatches.
+
+### Skip penalty is 2, not 1
+**Chosen:** Skipping a film costs you 2 points from your own film's score.
+**Why (corrected — the original reasoning was wrong, see "Things we got wrong"):** No penalty
+value eliminates the margin anomaly. Penalty 2 *minimises* it. With the floor at 0 and
+forfeiture cases excluded, penalty 1 fails **98.4%** (364,252 of 370,044) of 5-film decisions
+*taken by a voter who had already ranked exactly one film* — the realistic "only got through
+one of them" month at the maximum league size. Penalty 2 brings that to **4.0%** (14,937 of the
+same 370,044) and leaves no non-forfeiture case at all in 3- and 4-film rounds.
+**Cost:** Someone who honestly only got through two of four films loses 4 points instead of 2.
+
+### The margin anomaly is accepted, not fixed
+**What it is:** Measured as a margin against one specific rival, skipping sometimes beats
+ranking — the rival loses more than you do. It occurs when the skipper is pinned at 0, where
+ranking costs them nothing they haven't already lost.
+**Why it can't be fixed:** The floor causes it, and the floor exists so a participant can't
+finish below a no-show. Removing the penalty instead would make skipping free. Raising the
+penalty trades one failure mode for another rather than helping uniformly: going 1 → 2 cuts
+5-film violations (369,326 → 56,011) but multiplies 4-film ones (882 → 5,325), because a larger
+penalty pins more voters to the floor, and a voter at the floor has nothing left to lose.
+Penalty 3 is worse than 2 on both (measured at floor 1: 11,415 and 33,333).
+**Why it doesn't matter:** every surviving violation has the skipper scoring **0**. They
+cannot gain a point, only deny one, while losing ground to everyone else simultaneously. In a
+4-player, 6-round season, always skipping the leader's film wins **13.3%** against **29.4%**
+for honest ranking.
+
+### 1-based scale kept (3,2,1 with skipped = 1)
+**Chosen:** First place scores E (films you could rank), down to 1; a skipped film gets 1.
+**Alternatives:** 0-based (2,1,0 with skipped = 0); 1-based awards with skipped = 0.
+**Why:** The two scales are the **same system**: every film is evaluated by the same set of
+voters, so 0-based subtracts an identical constant from everyone. Verified — **0 ordering
+differences across 177,863 rounds** with the floor disabled. The only real difference is
+where the floor bites, and 0-based bites far harder: **35.0% of player-rounds clamp to the
+floor versus 4.7%** of participating player-rounds (the same denominator used throughout —
+non-participants are forced to 0 by rule and are excluded), and a 3-film round tops out at 2
+points where a single skip wipes you out.
+Clamping a third of all scores to the same value destroys information.
+**Cost:** "A skipped film gets 1 point" reads like a reward. It isn't — **1 is also what last
+place gets**. The fix is wording, not maths: the UI frames it as "every film you could rank
+gets at least 1 point from you; ranking lifts it above that minimum."
+
+### Hidden submitters is a security property
+**Chosen:** Submitter identity and reactions stay hidden until the round finalises, for
+everyone including the commissioner.
+**Why:** This started as a reveal-moment flourish and turned out to be load-bearing. A player
+who can identify the leader's film and rank it last lifts their title chances from **29.4% to
+36.1%**. Strategic down-ranking is unpreventable in any ranked-choice system *when voters know
+whose entry is whose* — so not knowing is the entire defence.
+**Cost:** In a 5-person league people may still guess from taste. Nothing can fix that.
+
+### Minimum season is 4 rounds; drop-lowest is a setting, on by default
+**Chosen:** Seasons are 4–8 rounds, default 6. Dropping each player's lowest round is a league
+setting, on by default and labelled "(recommended)", applying at any planned season length
+(the one exception is a season ended early below 3 counting rounds). **The
+drop-lowest setting locks at round 1; the round count does not** — the commissioner may extend
+up to the hard maximum of 8. Because exactly one round is ever dropped regardless of length,
+extending can never retroactively change how earlier rounds were scored.
+**Alternatives:** The original 3–8 with drop only at 5+; a 5-round minimum; always-on drop.
+**Why:** Three-round seasons were savage. One zeroed round left a player with **4–9% of their
+baseline title chance** — effectively eliminated by a single busy month. At 4+ rounds with the
+drop applied that becomes **51–72%**.
+**Cost:** A league can't commit to a three-month trial run.
+
+### Floor is 0, not 1 — skipping can take you to zero
+**Chosen:** Round score is `max(0, points − 2 × skips)`.
+**Alternatives:** A floor of 1, as originally specified ("anyone who ranks at least one movie
+finishes with at least 1 point"); no floor at all, allowing negative scores.
+**Why:** The user's judgement was that if you scored poorly *and* skipped films, reaching 0 is
+a fair outcome. It also measurably improves the scoring system: with the floor at 1, penalty 2
+produced 1,620 margin anomalies in 4-film rounds and 5,962 in 5-film rounds — both figures
+excluding forfeiture, the same population as the pair that follows; moving the floor
+to 0 takes those to **0 and 14,937**. Fewer players pinned at the floor means fewer players with
+nothing to lose.
+**Cost:** A member who participated can now tie a no-show at 0, and a round where everyone
+scores 0 has **no winner** at all. Both are accepted. Roughly 1 in 21 participating
+player-rounds lands at 0.
+**Rejected negatives:** allowing scores below 0 would let a participant finish *below* someone
+who never showed up, which inverts the incentive to take part.
+
+---
+
+## Technical
+
+### Email 6-digit code, not magic links or OAuth
+**Chosen:** Supabase one-time numeric codes.
+**Alternatives:** Magic links; Google OAuth; email and password.
+**Why:** Identical on web and mobile — a typed code needs no deep links or universal-link
+configuration, which is the main thing that breaks when a web auth flow moves to Expo. Magic
+links also get silently consumed by corporate mail scanners that prefetch URLs. Google OAuth
+would add a Cloud project and consent screen before anyone could log in at all.
+**Cost:** One extra step at sign-in, for an action people take rarely.
+
+### Resend, and Supabase custom SMTP is mandatory
+**Chosen:** Resend free tier (3,000/month, 100/day), serving both auth and notifications.
+**Why:** Supabase's built-in sender delivers **only to members of your Supabase organisation**
+and is capped at 2 emails/hour, so sign-in codes wouldn't reach anyone. An email provider was
+never optional.
+**On self-hosting:** we do build our own `Notifier` — templates, scheduling, dedup, and the
+"only email people who haven't submitted" logic are all ours. What can't be self-hosted is the
+final SMTP hop: deliverability is an IP-reputation game, and Vercel is serverless so there's
+nowhere to run a mail daemon anyway.
+
+### Supabase Cron, not Vercel Cron
+**Chosen:** `pg_cron` in Supabase calling `/api/internal/tick` every 5 minutes.
+**Why:** **Vercel's Hobby plan caps cron at once per day** and only guarantees the job fires
+somewhere within the scheduled hour — useless for deadline transitions. Supabase Cron runs at
+any interval on the free plan and can make HTTP calls. It also generates enough database
+activity to stop the free project pausing after 7 quiet days.
+**Cost:** Scheduling lives in a different provider from the app. Mitigated by the next decision.
+
+### Round phase is derived, not stored
+**Chosen:** Phase is a pure function of `(prompt presence, deadlines, submissions ordered by
+created_at, now)`. The scheduler only persists what is already derivable — it never decides.
+**Why:** A missed or delayed scheduler run can then never corrupt state; it only delays an
+email. It also makes the whole lifecycle testable with a fake clock and no infrastructure.
+**Cost:** Phase is computed per request rather than read from a column. Negligible at this scale.
+
+### `packages/core` is framework-free
+**Chosen:** All league rules live in `packages/core` with no React, Next, or database imports,
+and no direct clock access.
+**Why:** It's the part that must be correct, so it's the part that must be trivially testable.
+It's also what the Expo app will share.
+
+---
+
+## Things we got wrong
+
+### Claimed skipping was strictly dominated by ranking last
+**Wrong because:** that only holds for a *full* ballot. On a partial ballot, "last place" is
+still a high-value position — rank one film of four and the next one down gets 3 points, not 1.
+So skipping denied real points at a flat cost of 1. The (biased) check in use at the time
+flagged 12 such cases, which is what prompted the change. Do not confuse that 12 with the 12
+in SPEC.md's all-cases table — the latter is the penalty-**2**, 3-film figure from the
+*corrected* search, an unrelated measurement that happens to share the number.
+**Fix:** skip penalty raised to 2.
+
+### Claimed a 5-round minimum would eliminate the commissioner extension exploit
+**Wrong because:** it only removed the half caused by the drop rule switching on retroactively.
+The simulation showed most of the advantage was simpler and unaffected — **a commissioner who
+is losing can just play another round**, and the option value alone is worth ~6.6 points of
+win rate. Corrected in the same conversation.
+**Resolution:** accepted as a trust assumption, not fixed.
+
+### Claimed penalty 2 "closed the skip loophole", on a biased test
+**Wrong because:** the exhaustive check only enumerated the *focal voter's* ballot. Every
+other voter was fixed to a full ballot that happened to rank the focal player's film **first**,
+handing them a near-maximal score — exactly the condition under which the violation cannot
+occur. Varying all voters' ballots found violations at **every** penalty value, and showed
+penalty 3 is worse than penalty 2 rather than better — measured at floor 1, all cases, 1.7×
+worse in 4-film rounds (11,415 vs 6,633) and 2.6× worse in 5-film (33,333 vs 12,792).
+**Found by:** the read-only doc audit, which checked the stated inequality by hand against a
+5-film round and found it failed at `K = 0`. The audit was right and the claim was wrong.
+**Fix:** restated the invariant in its true form ("ranking never lowers your own score", which
+does hold universally), documented the margin anomaly honestly, and re-derived the penalty
+choice as "minimises" rather than "eliminates".
+**Lesson:** an exhaustive search is only exhaustive over the dimensions you actually vary.
+Fixing the other agents to a convenient configuration is the easiest way to prove something
+false.
+
+### Published an ordering-equivalence test that compared the wrong population
+**Wrong because:** the test ranked non-participants (fixed at 0) alongside participants
+(shifted by a constant), so a uniform shift appeared to reorder the table. It reported the two
+point scales as "genuinely different systems" when they are identical.
+**Fix:** restricted the comparison to players with a film in the round. Result went from
+41,939 apparent differences to **0**.
+**Lesson:** when a result contradicts a proof, suspect the test before discarding the proof.

@@ -1,0 +1,214 @@
+# Movie League — Setup
+
+Everything you need to create, in order. Each step says exactly which file and which
+variable name a secret goes into.
+
+**Never paste a key into a chat message.** Put it in the file named here. If a key is ever
+exposed, rotate it in the provider's dashboard rather than trying to scrub it.
+
+Steps 1–4 get the project running locally, but **sign-in needs step 6**: before custom SMTP,
+Supabase's built-in sender only delivers to members of your own Supabase organisation, at 2
+emails/hour. So you can sign in as *yourself* after step 3, and nobody else can sign in at all
+until Resend is configured. If you want to build milestone M1 before buying a domain, use
+Resend's test sender (step 6, "Resend now, domain later") — it reaches your own address only,
+which is enough to develop against.
+
+Steps 5–8 are needed before anyone else can use the app.
+
+---
+
+## Secrets live in two files
+
+| File | Committed? | Purpose |
+|---|---|---|
+| `apps/web/.env.local` | **No** — gitignored | Your real keys |
+| `apps/web/.env.example` | Yes | Variable names only, empty values |
+
+`.gitignore` will contain `.env*.local` from M0 onward. Verify with `git check-ignore -v apps/web/.env.local` before your first commit.
+
+---
+
+## 1. Local tools
+
+- **Node 22 LTS or newer** (24 LTS recommended). Check: `node --version`
+- **pnpm**: `corepack enable && corepack prepare pnpm@latest --activate`. Check: `pnpm --version`
+- **git**: `git --version`
+
+Nothing to configure, nothing secret.
+
+---
+
+## 2. GitHub
+
+1. Create an account at <https://github.com> if you don't have one.
+2. Create a **private** repository named `movie-league`. Don't initialise it with any files —
+   the M0 milestone creates them.
+3. Authenticate locally: install the `gh` CLI (`brew install gh`) and run `gh auth login`.
+
+Nothing goes in an env file. GitHub Actions will need secrets later, but only for deploy
+previews, which Vercel handles itself.
+
+---
+
+## 3. Supabase
+
+Database, auth, and the scheduler.
+
+1. Sign up at <https://supabase.com> and create an organisation.
+2. Create a project named `movie-league`.
+   - Pick the region closest to you.
+   - **Save the database password it generates** — it's shown once and you need it for
+     migrations. Put it straight into your password manager.
+3. From **Project Settings → API**, copy into `apps/web/.env.local`:
+
+```
+NEXT_PUBLIC_SUPABASE_URL=
+NEXT_PUBLIC_SUPABASE_ANON_KEY=
+SUPABASE_SERVICE_ROLE_KEY=
+```
+
+4. From **Project Settings → Database → Connection string → URI**, copy the string, replace
+   `[YOUR-PASSWORD]` with the password from step 2, and add:
+
+```
+DATABASE_URL=
+```
+
+**Two things to know about the free plan:**
+
+- The project **pauses after 7 days of inactivity.** A monthly-cadence app can easily go
+  that quiet. The M9 scheduler tick runs every 5 minutes and keeps it awake — until M9 ships,
+  just open the dashboard occasionally.
+- `SUPABASE_SERVICE_ROLE_KEY` **bypasses all row-level security.** It must never appear in a
+  `NEXT_PUBLIC_` variable, in client code, or in anything sent to the browser.
+
+---
+
+## 4. TMDB API key
+
+You already have the account, so this is just the key.
+
+1. Sign in at <https://www.themoviedb.org>.
+2. **Settings → API → Create** (or **API Read Access Token** if you already have an app
+   registered). For a personal project, choose **Developer** and describe the app honestly:
+   a private film-ranking game for a small group of friends, non-commercial.
+3. You'll be given both an **API Key (v3)** and an **API Read Access Token (v4)**. We use the
+   v4 bearer token. Add to `apps/web/.env.local`:
+
+```
+TMDB_READ_ACCESS_TOKEN=
+```
+
+**Attribution is required.** Per TMDB's terms we must display *"This product uses the TMDB API
+but is not endorsed or certified by TMDB."* with an approved TMDB logo, less prominent than
+our own branding, in an About/Credits section — and refer to the service only as "TMDB" or
+"The Movie Database". M5 and M11 cover this.
+
+---
+
+## 5. A domain
+
+Needed because Resend can only send to arbitrary addresses from a verified domain, and
+because the app wants a real URL.
+
+1. Buy one from any registrar (Cloudflare and Namecheap are both fine, roughly $10–15/year).
+2. Nothing goes in an env file yet.
+
+If you want to defer this: Resend's test sender can only deliver to your own account email,
+which is enough to build and test M1 but not enough to invite anyone.
+
+---
+
+## 6. Resend
+
+Sends both the sign-in codes and the league notifications. Free tier is 3,000 emails/month
+and 100/day — roughly a hundred times what a 5-person league uses.
+
+1. Sign up at <https://resend.com>.
+2. **Domains → Add Domain**, enter the domain from step 5, and add the DNS records it shows
+   you (SPF, DKIM, and a DMARC record) at your registrar. Wait for it to verify.
+3. **API Keys → Create**, with send-only permission. Add to `apps/web/.env.local`:
+
+```
+RESEND_API_KEY=
+EMAIL_FROM="Movie League <league@yourdomain.com>"
+```
+
+4. **Point Supabase auth at Resend.** This is not optional. Supabase has **two different
+   email limits**, and both matter:
+   - *Before* custom SMTP: the built-in sender delivers **only to members of your Supabase
+     organisation**, capped at **2 emails/hour**. Sign-in codes will not reach your friends
+     at all.
+   - *After* custom SMTP: Supabase applies its own rate limit on top of Resend, defaulting to
+     **30 emails/hour**. That's a safety value for a new sending domain, not a Resend limit.
+
+   So:
+   - In Resend, go to **Domains → your domain → SMTP** and copy the credentials.
+   - In Supabase, go to **Authentication → Emails → SMTP Settings**, enable custom SMTP, and
+     enter them. This removes the 2/hour org-only restriction.
+   - Then **Authentication → Rate Limits** and raise the hourly email limit from its 30
+     default to something comfortable (100 is plenty for a few leagues).
+   - Finally **Authentication → Emails → Templates → Magic Link**, and change the template to
+     show `{{ .Token }}` (the 6-digit code) rather than the link.
+
+---
+
+## 7. Vercel
+
+1. Sign up at <https://vercel.com> with your GitHub account.
+2. **Add New → Project**, import `movie-league`. Set the root directory to `apps/web`.
+3. First add these last two variables to `apps/web/.env.local`, so local and deployed
+   environments match:
+
+```
+NEXT_PUBLIC_SITE_URL=http://localhost:3000
+CRON_SECRET=
+```
+
+Generate `CRON_SECRET` with `openssl rand -hex 32`. It's the bearer token protecting
+`/api/internal/tick`.
+
+4. Under **Settings → Environment Variables**, add all nine variables from
+   `apps/web/.env.local` — with one change: set `NEXT_PUBLIC_SITE_URL` to
+   `https://yourdomain.com` rather than the localhost value. Everything else is identical.
+
+5. Under **Settings → Domains**, add your domain and follow the DNS instructions.
+
+**Stay on the Hobby plan.** Note that Hobby caps cron jobs at once per day with
+hour-granularity timing, which is why the scheduler lives in Supabase instead — see step 8.
+
+---
+
+## 8. Supabase Cron (at milestone M9, not before)
+
+1. In Supabase, **Integrations → Cron → Enable**.
+2. Create a job named `movie-league-tick`, schedule `*/5 * * * *`, making an HTTP POST to
+   `https://yourdomain.com/api/internal/tick` with header
+   `Authorization: Bearer <your CRON_SECRET>`.
+3. Confirm runs appear in the job's history.
+
+This also generates enough database activity to stop the free project pausing.
+
+---
+
+## Final checklist
+
+`apps/web/.env.local` should contain exactly these nine variables:
+
+```
+NEXT_PUBLIC_SUPABASE_URL=
+NEXT_PUBLIC_SUPABASE_ANON_KEY=
+SUPABASE_SERVICE_ROLE_KEY=
+DATABASE_URL=
+TMDB_READ_ACCESS_TOKEN=
+RESEND_API_KEY=
+EMAIL_FROM=
+NEXT_PUBLIC_SITE_URL=
+CRON_SECRET=
+```
+
+Only the three `NEXT_PUBLIC_` ones are safe to expose to a browser. If you ever find one of
+the other six in client code, treat it as a leaked credential and rotate it.
+
+Run `git check-ignore -v apps/web/.env.local` and confirm it reports a match before your
+first commit.

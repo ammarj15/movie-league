@@ -1,0 +1,849 @@
+# Movie League — Specification
+
+Music League, but for films. A small group of friends forms a league. Each round has a
+prompt ("best heist movie"); everyone submits a film, the group watches them all, ranks
+them, and points go on a season leaderboard.
+
+This document is the source of truth for behaviour. Every table in
+[Worked examples](#worked-examples) is a test fixture in `packages/core`, machine-generated
+with a conservation check (points awarded must equal points received) — never hand-edited.
+
+---
+
+## Contents
+
+1. [Glossary](#glossary)
+2. [User flows](#user-flows)
+3. [Round lifecycle](#round-lifecycle)
+4. [Season lifecycle](#season-lifecycle)
+5. [Scoring](#scoring)
+6. [Worked examples](#worked-examples)
+7. [Data model](#data-model)
+8. [API outline](#api-outline)
+9. [Visibility and security rules](#visibility-and-security-rules)
+10. [Notifications](#notifications)
+11. [Edge cases](#edge-cases)
+12. [Out of scope for v1](#out-of-scope-for-v1)
+
+---
+
+## Glossary
+
+| Term | Meaning |
+|---|---|
+| **League** | A persistent group, capped at 5. Survives across seasons. A league of 1 or 2 is a valid state; 3 are needed to *start a season*. |
+| **Commissioner** | The league creator. Has administrative powers; also competes. |
+| **Season** | An ordered run of rounds ending in a champion. Planned at 4–8; can end early with fewer. |
+| **Round** | One prompt. Submit → watch → vote → results. |
+| **Submission** | One member's film for one round. |
+| **Ballot** | One voter's ranking of the films they watched in a round. |
+| **Skip** | A film a voter did not rank, for any reason. |
+| **Reaction** | The one-line note required to mark a film watched. |
+| **Eligible films (E)** | Films a given voter may rank in a round = submissions − 1 (never their own). |
+
+---
+
+## User flows
+
+### Sign in
+1. Visitor enters an email address.
+2. Supabase sends a **6-digit code** (no magic link — see DECISIONS.md).
+3. Visitor types the code and is signed in. First sign-in creates a profile with a display name.
+
+### Create a league
+1. Signed-in user creates a league: name, league time zone (defaults to their browser's).
+2. They become the **commissioner**.
+3. They set season length (4–8 rounds, default 6) and whether to **drop each player's lowest
+   round** (on by default, labelled "recommended").
+4. They write the prompt for at least round 1.
+5. They get an invite link and a short join code.
+
+### Join a league
+1. Invitee opens the link (or enters the code), signs in.
+2. If the league has fewer than `max_members` and round 1 has not opened, they join.
+3. Otherwise they are told the league is full or the season is underway.
+
+### Submit
+1. Round opens. Member searches TMDB from within the app.
+2. App blocks the pick if it is already submitted this round, or was used in any earlier
+   round of this league (any season).
+3. App warns — click-through, not blocking — if the pick shares a director, top-billed
+   actor, or TMDB collection with another submission this round.
+4. Member can change their pick freely until the submission deadline.
+
+### Watch
+1. Once submissions close, the full lineup is revealed — **films only, no names attached**.
+2. Each film card shows poster, synopsis, year, runtime, director, cast, trailer, and
+   where to stream it in the member's region.
+3. Marking a film watched requires a one-line reaction. The text is mandatory — a blank or
+   whitespace-only reaction is rejected, and leaving it blank simply means no watch is
+   recorded, i.e. you haven't seen it.
+   Placeholder: *"One line is plenty — even just 'watched'. If you haven't seen it, leave this blank."*
+4. Reactions are private until results publish, and editable until voting closes.
+
+### Vote
+1. Voting opens. Member drags their watched films into rank order.
+2. Films they never marked watched can still be ranked — doing so prompts for the reaction inline.
+3. Films left unranked are **skips**, and the member is shown the exact cost before submitting.
+4. Ballots are editable until the voting deadline.
+
+### Results
+1. Voting closes. The round finalises.
+2. Submitters are revealed, reactions are revealed, and each score shows its arithmetic:
+   `13 from votes − 4 for 2 skipped films = 9`.
+3. The season leaderboard updates. The next round opens immediately.
+
+---
+
+## Round lifecycle
+
+Rounds are **chained and never overlap**: round N+1 opens for submissions the moment round
+N's voting closes. A league has at most one active round at any time.
+
+```
+                 ┌──────────────┐
+                 │  scheduled   │  prompt set, not yet open
+                 └──────┬───────┘
+                        ▼
+                 ┌──────────────┐  ◄── auto-extends while submissions < 3
+                 │ submitting   │
+                 └──────┬───────┘
+                        ▼
+                 ┌──────────────┐  lineup revealed, submitters hidden
+                 │  watching    │
+                 └──────┬───────┘
+                        ▼
+                 ┌──────────────┐
+                 │   voting     │
+                 └──────┬───────┘
+                        ▼
+                 ┌──────────────────────┐  derived: voting closed, results not yet written
+                 │ awaiting finalisation │
+                 └──────┬───────────────┘
+                        ▼
+                 ┌──────────────┐  submitters + reactions revealed, scores frozen
+                 │  finalised   │
+                 └──────────────┘
+
+   submitting ──► cancelled   (commissioner; a stored decision)
+   scheduled  ──► cancelled   ┐ only as a consequence of the commissioner
+   expired    ──► cancelled   ┘ ending the season early
+   submitting ──► expired     (derived: still < 3 films and past the effective deadline,
+                               which is max(original + 30 days, any manual extension))
+
+   -- a round that has reached `watching` can never be cancelled or expire
+   -- `cancelled` and `expired` are equivalent for season accounting: neither counts
+      toward season length, and both append a replacement round
+```
+
+### Phase is derived, not stored
+
+A round's phase is a **pure function of**:
+
+```
+(prompt presence, stored deadlines, submissions ordered by created_at, now)
+```
+
+Note it takes the submissions' **timestamps**, not merely a count — the extension rule below
+needs to know *when* the third film arrived, not just that it has. `rounds.status` stores only
+states that are *not* derivable, because they record a decision or a completed write rather
+than the passage of time:
+
+| `rounds.status` | Meaning |
+|---|---|
+| `active` | Normal. Phase is derived: scheduled → submitting → watching → voting → awaiting finalisation. Also covers a round derived as `expired`, since expiry is pure clock. |
+| `cancelled` | Cancelled **by the commissioner** — either directly while `submitting`, or as a consequence of ending the season early. A stored human decision. Terminal. |
+| `finalised` | Results materialised. A completed write. Terminal. |
+
+`seasons.status` follows the same discipline and holds only `complete` or `abandoned`, both of
+which record a decision or a completed write. Whether a season is in setup or running is
+**derived** from whether round 1 has opened — `settings_locked_at` is therefore descriptive
+only, never an input, since it can only ever equal `rounds[1].opens_at`.
+
+`scheduled`, `submitting`, `watching` and `voting` are **never stored** — computing them from
+a column would let a stale column disagree with the clock.
+
+**Finalisation is lazy and idempotent.** A round whose voting deadline has passed is in
+`awaiting finalisation`. Finalisation is triggered by *whichever comes first*: the scheduler
+tick, or the first request that needs results. Both call the same function, which takes a
+row lock, writes `round_results` and sets `status = 'finalised'`, and is a no-op if already
+finalised. The next round therefore opens on time whether or not the scheduler ran.
+
+**Auto-extension is derived, and must be monotone.** The effective submission deadline is:
+
+```
+let t        = timestamp the 3rd submission arrived, or now if there are still fewer than 3
+let backstop = original + 30 days
+let derived  = t <= original
+               ? original
+               : min(backstop, original + (floor((t − original) / increment) + 1) × increment)
+
+effective_submission_close = max(submission_closes_at, derived)
+```
+
+`max` with the stored column serves two purposes: it absorbs whatever the tick has already
+persisted, and it respects a commissioner who extended the deadline by hand (they can only
+ever push it later — an attempt to pull it earlier is ignored, never silently honoured).
+
+**The extension cascades to every downstream deadline — and `max()` applies at every link**,
+so a commissioner can still extend a stuck `watching` or `voting` round:
+
+```
+effective_voting_opens  = max(voting_opens_at,  effective_submission_close + watchingDuration)
+effective_voting_closes = max(voting_closes_at, effective_voting_opens     + votingDuration)
+```
+
+The `max()` at each link is what makes the two rules coexist: the cascade guarantees an
+extension can never *shrink* a downstream window, while the stored column still lets the
+commissioner push a deadline *later* by hand. Without it, recomputing the voting deadlines
+purely from the template would silently discard every manual voting extension — and since a
+round in `watching` or `voting` can never be cancelled, that is the only tool available for
+a stuck one.
+
+Without this, two things break. A 10-day extension would silently shrink the 21-day watching
+window to 11 days — people would be given less time to watch *because* the round struggled to
+fill. Worse, since the backstop allows the submission close to reach `original + 30d` while a
+stored `voting_closes_at` sits at `original + 25d`, a round could derive as `submitting` and as
+past its voting deadline **at the same time**. Deriving the whole chain from one anchor makes
+that unrepresentable.
+
+Keying on **the moment the round became viable** rather than on "are there fewer than 3 films
+right now" is what makes this safe. The naive version — extend only while films < 3 — is
+non-monotone: with the scheduler down, a round sitting at 2 films would show an extended
+deadline, then the 3rd film arrives, the condition goes false, the deadline snaps back to the
+stored past value, and the round jumps straight to `watching`, robbing members 4 and 5 of a
+submission window they would have had if the tick had run. Deriving from the 3rd submission's
+timestamp gives the same answer whether the tick ran or not. The tick persists the value to
+`submission_closes_at` and sends the at-risk email. When the stored and derived values
+disagree, the LATER of the two wins -- not simply the derived one. A lagging tick is then
+harmless, and a commissioner who deliberately pushed a deadline out is not overruled.
+
+**Backstop expiry is derived, not stored.** A round derives as the terminal phase **`expired`**
+when:
+
+```
+never reached 3 films  AND  now > max(backstop, submission_closes_at)
+```
+
+Note the `max()` again. Expiry keys off the **effective** close, not the raw backstop, so a
+commissioner who deliberately extends past day 30 defers expiry rather than producing a round
+that is simultaneously open for submissions and expired. The backstop caps the *automatic*
+extension; it does not override a human decision. No stored decision is needed, which is why `rounds.status = 'cancelled'` means
+*commissioner-cancelled* specifically — a deliberate human act — while `expired` is just the
+clock. For season accounting the two are identical: neither counts toward season length, and
+both append a replacement.
+
+**The replacement round is materialised lazily**, on the same whichever-comes-first rule as
+finalisation: the tick, or the first request that needs the league's current round. Without
+this, a derived `expired` round would leave the season with nothing to open and the guarantee
+below would be false.
+
+This is a deliberate architectural choice — see DECISIONS.md. The guarantee it buys is
+precise: **a missed or delayed scheduler run never changes any member's score, deadline or
+phase. It delays email, nothing else.** Every state transition driven by the passage of time
+is derived; `status` only ever records a human decision or a completed materialisation.
+
+### Durations
+
+Per-round, stored as absolute UTC instants, defaulting from a config template:
+
+| Phase | Default |
+|---|---|
+| Submitting | 3 days |
+| Watching | 21 days |
+| Voting | 4 days |
+
+Deadlines are generated at **20:00 local time** (config: `deadlineHourLocal`) in the
+**league's** time zone, then displayed to each member in **their own** local time. Evening
+rather than midnight, so "tonight" means the same day to everyone in the league's zone and a
+deadline never lands while the whole group is asleep.
+
+**All durations are added in league-local calendar terms, then converted to UTC** — "+21 days"
+means the same wall-clock hour 21 local days later, not 504 fixed hours. This applies to the
+phase template *and* to extension increments. Adding fixed hours to an absolute instant would
+drift deadlines to 19:00 or 21:00 across a DST boundary, which the DST test in PLAN.md M4
+exists to catch.
+
+### Short rounds
+
+A round needs **3 submissions** to proceed past `submitting`.
+
+- If the submission deadline passes with fewer, the deadline **auto-extends** by a config
+  increment (**default 3 days**) and every member is notified that the round is at risk.
+- Extensions repeat until there are 3 submissions or the backstop fires.
+- The **commissioner may cancel** a stalled round at any point while it is still `submitting`.
+- A **backstop** **expires** the round **30 days past its original submission deadline** — or
+  past a later deadline the commissioner set by hand, whichever is later — so a league whose
+  commissioner has also gone quiet cannot freeze permanently.
+- **A round that has reached `watching` can never be cancelled or expire.** Once there are 3
+  submissions and people are watching, neither the backstop nor the commissioner can end it.
+  (A `scheduled` or `expired` round *can* be marked `cancelled`, but only as a consequence of
+  ending the season early — see Season lifecycle.) Films have been submitted and people are watching them; destroying that round would
+  throw away work members have already done. A stuck `watching` or `voting` round is handled
+  by the commissioner extending its deadline, not by cancellation.
+- A cancelled round does not count toward season length. A replacement round is appended
+  to the end of the season.
+
+---
+
+## Season lifecycle
+
+- A season is **4–8 rounds**, default 6, chosen by the commissioner.
+- **Drop-lowest** is a league setting, **on by default and labelled "(recommended)"**. When
+  on, each player's single lowest round score is excluded from their season total, at any
+  planned season length. Exactly one round is ever dropped, regardless of length. The sole
+  exception is a season ended early with fewer than 3 counting rounds — see below.
+- **What locks when round 1 opens:** the roster, and the drop-lowest setting. These cannot
+  change for the rest of the season.
+- **What does not lock:** the number of rounds. `seasons.planned_rounds` is a *minimum*, not a
+  ceiling. The commissioner may **add rounds** mid-season up to the hard maximum of 8, and may
+  **end a season early**. Adding a round updates `planned_rounds`; attempting to exceed 8 is
+  rejected. Because the drop count is fixed at one regardless of length, adding a round can
+  never retroactively change how earlier rounds are scored.
+- **Cancelled rounds don't count against the maximum.** The 8-round cap counts *counting*
+  rounds, not `rounds` rows. An 8-round season that loses one to cancellation still appends a
+  replacement, so `index` can exceed 8 while the number of rounds that score stays at 8.
+- **Ending a season early** depends on the current round's derived phase, across all six:
+
+  | Phase | End-early |
+  |---|---|
+  | `scheduled`, `submitting`, `expired` | **Allowed.** The round is discarded — `status = 'cancelled'`, since ending the season is a commissioner decision and this is its consequence. |
+  | `awaiting finalisation` | **Allowed**, but the round is finalised first and counts normally. Voting has closed; there is a real result to include. |
+  | `watching`, `voting` | **Rejected.** The round can be neither cancelled nor finalised, so there is no coherent standing to publish. Wait, or extend and let it finish. |
+- On an early end, standings come from the rounds that completed. If fewer than **3** counting
+  rounds completed, **drop-lowest is not applied** even when the setting is on: dropping one
+  from a 2-round season leaves a single round deciding the title. This threshold is a judgment
+  call, not a measured one — the simulation compared 3-round seasons *without* a drop against
+  4+ round seasons *with* one, so it says nothing about a 3-round season with a drop. Below 2
+  completed rounds no champion is recorded; `seasons.status` becomes `abandoned`.
+- **The live leaderboard uses the same rule as a final standing** — it shows what the table
+  would be if the season ended now, including drop-lowest once 3 rounds have finalised. No
+  separate "provisional" scoring.
+- Champion is the **highest season total**. Ties break on: most round wins → highest single
+  round score → shared title.
+- **Tiebreakers use every round played, including a dropped one.** A round win is a matter of
+  record and is not erased by the drop; likewise the highest single-round score is the best
+  score achieved, dropped or not. Only the *points total* excludes the dropped round.
+- The leaderboard shows season points and round wins.
+- When a season ends the league may start a new one, from zero.
+
+### Starting a season requires 3 members
+
+A league is created with one member and has **no season row at all** until the commissioner
+starts one; there is no league-level status column. `POST /api/leagues/:id/seasons` is
+rejected while the league has fewer than **3** active members, so round 1 can never open with
+2 people — which matters because a round needs 3 submissions to run and a 2-person league
+could never produce one.
+
+**A 3-member league has no slack.** The league minimum and the per-round submission minimum
+are both 3, so in a 3-person league a single member who doesn't submit stops the round
+running at all: it auto-extends, and if they never submit, the backstop eventually expires it
+and a replacement is appended. Such a member does *not* quietly score 0 — nobody scores,
+because the round never happens. This is a known property of the smallest league size, not a
+bug, and it is why 4–5 members is the better experience.
+
+### Roster is locked
+
+No joins, no leaves, no removals once round 1 opens. In a league of 4 or more, a member who
+goes quiet simply scores 0s and stays on the roster. Removal and leaving are available
+**before round 1 and between seasons** — never while a season is running.
+
+---
+
+## Scoring
+
+All values below live in config (`packages/core/src/config.ts`), not scattered through the code.
+
+Let **E** = number of films a given voter is eligible to rank = (submissions in the round) − 1.
+
+| Rule | Value |
+|---|---|
+| First place on a ballot | **E** points, then E−1, E−2, … for each place below |
+| A film that voter **skipped** | **1** point — the minimum, never more than a ranked film |
+| **Skip penalty** | **2** points off your *own* film's score, per film you skipped |
+| No submission | Cannot vote. Scores **0**. |
+| Submitted but ranked nothing | Scores **0**. Their skips still award 1 point to every other film. |
+| Floor | A round score never goes below **0**. Skipping enough films *can* take you to 0. |
+
+A member's round score:
+
+```
+if no submission            -> 0
+else if ranked no films     -> 0        (films_skipped is still recorded as E)
+else                        -> max(0, points_received − 2 × films_skipped)
+```
+
+The explicit "ranked no films" case is still required even though the floor is 0: a member
+whose film scored well could have `points_received − penalty > 0` despite never voting.
+`round_results` records their real `points_received` and `films_skipped = E`; only `score`
+is forced to 0. Worked examples C and F show this.
+
+**A round can end with no winner.** If every member scores 0, no round win is recorded. See
+worked example F.
+
+### What these numbers do and don't guarantee
+
+**Three** properties hold universally. All figures below come from a search that varies **every
+voter's ballot** — exhaustive for 3- and 4-film rounds (125 and 65,536 configurations), and a
+**seeded** sample of 2,000,000 for 5-film, where the full space is 1.16 billion.
+
+A **"decision"** throughout this section means one `(configuration, focal voter, candidate
+film)` triple: for each configuration, one designated voter is asked, for each film not on
+their ballot, whether skipping it beats appending it. One focal voter per configuration, which
+is why decision counts are slightly below configuration counts (a focal voter has on average
+64/65 unranked films at 5 films).
+
+**Reproducibility matters here.** The sampled figures must be regenerated with a stated PRNG
+and seed, and the regression test in `packages/core` pins that seed. An earlier version of this
+analysis used a naive LCG whose output was biased enough to produce ~1.8% more decisions than
+a uniform sample should (a 10σ deviation) — the conclusions were unaffected, but unreproducible
+numbers in a spec are a trap.
+
+1. **A ranked film never receives less than a skipped one, from the same voter.** *Proved:* a
+   skipped film receives 1, the minimum any film can receive; the lowest *ranked* position on
+   that same ballot is worth `E − k + 1 ≥ 1`. Strictly more whenever the ballot is partial.
+   **Careful with the wording:** "skipped" means *not ranked, for any reason* — a film you
+   watched but left off your ballot is a skip. And "a skipped film gets the same as last place"
+   is **false** on a partial ballot: rank two of four and your lowest-ranked film gets 3 while
+   your skipped films get 1. Worked example E shows exactly this. The claim is *never more*,
+   not *the same as*.
+2. **Ranking a film never lowers your own score.** *Proved:* appending a film to your ballot
+   reduces `films_skipped` by exactly 1 and leaves `points_received` untouched, so the score
+   moves by `+2` or is unchanged at the floor — never down. This is the property that makes
+   skipping self-defeating. *(Regression check on the implementation, not the evidence:
+   2,032,315 decisions, 0 violations.)*
+3. **Participating is never worse than not submitting.** *Proved:* a member who ranked at least
+   one film scores `max(0, …) ≥ 0`, and a no-show scores exactly 0. They can tie at 0 — that is
+   the accepted cost of skipping heavily, not a bug.
+
+All three are provable from the formula; the empirical runs guard the implementation against
+regressing, they are not the argument.
+
+A fourth, stricter property **does not hold, and cannot be made to hold.** Measured as a
+*margin against one specific rival*, skipping sometimes beats ranking: the rival loses more
+than you do. It happens when you are pinned at 0, where ranking costs you nothing you haven't
+already lost. No skip-penalty value removes it:
+
+| Violations, all cases (floor 0) | 3-film | 4-film | 5-film |
+|---|---|---|---|
+| penalty 1 | 0 | 882 | 369,326 |
+| **penalty 2 (chosen)** | 12 | 5,325 | **56,011** |
+
+Most of those are a voter who ranked **nothing at all** and scores 0 either way — they cannot
+gain a point, only deny one. At penalty 2 that accounts for *all* 12 of the 3-film cases, *all*
+5,325 of the 4-film cases, and 41,074 of the 56,011 5-film cases (73%). Excluding forfeiture,
+the only surviving cases are in 5-film rounds, where the voter had already ranked exactly one
+film:
+
+| Voter had ranked exactly one film | 3-film | 4-film | 5-film |
+|---|---|---|---|
+| penalty 1 | 0 | 0 | **364,252 of 370,044 — 98.4%** |
+| **penalty 2 (chosen)** | **0** | **0** | **14,937 of 370,044 — 4.0%** |
+
+Penalty 1 fails almost every 5-film case where a voter ranked exactly one film — the realistic
+"only got through one of them" month, at the maximum league size. Penalty 2 leaves no
+non-forfeiture case at all in 3- and 4-film rounds.
+
+In every surviving violation the skipper scores **0** — they are destroying their own round to
+deny a rival a few points, not winning. Season simulation confirms it: in a 4-player, 6-round
+season, a player who always skips the leader's film wins **13.3%** of seasons against **29.4%**
+for honest ranking. `skipped = 1` and `penalty = 2` move together; if either changes,
+re-derive both and re-run the search varying every voter's ballot.
+
+---
+
+## Worked examples
+
+These are the authoritative fixtures. `*` marks the minimum point awarded to a film that
+voter skipped.
+
+### A — four films, everyone ranks everything
+
+4 films, so each voter ranks up to 3; first place is worth 3.
+
+| Member | Points received | Skip penalty | Round score |
+|---|---|---|---|
+| A | B:3 + C:3 + D:3 = 9 | — | **9** |
+| B | A:3 + C:2 + D:2 = 7 | — | **7** |
+| C | A:2 + B:2 + D:1 = 5 | — | **5** |
+| D | A:1 + B:1 + C:1 = 3 | — | **3** |
+
+Winner: **A**
+
+### B — five films, A ranks only two of four
+
+5 films, so each voter ranks up to 4; first place is worth 4.
+
+| Member | Points received | Skip penalty | Round score |
+|---|---|---|---|
+| A | B:4 + C:4 + D:3 + E:2 = 13 | −4 (2 skipped) | **9** |
+| B | A:4 + C:3 + D:4 + E:1 = 12 | — | **12** |
+| C | A:3 + B:3 + D:2 + E:4 = 12 | — | **12** |
+| D | A:1* + B:2 + C:2 + E:3 = 8 | — | **8** |
+| E | A:1* + B:1 + C:1 + D:1 = 4 | — | **4** |
+
+Winner: **B and C** (shared round win)
+
+### C — one member never submits, one submits but never votes
+
+4 films, so each voter ranks up to 3; first place is worth 3.
+
+| Member | Points received | Skip penalty | Round score |
+|---|---|---|---|
+| A | B:3 + C:3 + D:1* = 7 | — | **7** |
+| B | A:3 + C:2 + D:1* = 6 | — | **6** |
+| C | A:2 + B:2 + D:1* = 5 | — | **5** |
+| D | A:1 + B:1 + C:1 = 3 | −6 (3 skipped) | **0** (ranked nothing) |
+| E | n/a — no film in the round | n/a | **0** (no submission) |
+
+Winner: **A**. Three things to note. D still hands 1 point to every other film despite scoring
+0. D's own film genuinely receives 3 points, and `round_results` records that alongside
+`films_skipped = 3` — but `score` is 0 because the "ranked nothing" case is evaluated before
+the floor. Here `max(0, 3 − 6)` happens to give 0 too, but the explicit case is still
+required: a non-voter whose film scored well can have `points_received − penalty > 0`, and
+must still be forced to 0. E could not vote at all, and has no
+`points_received` because E has no film in the round. Conservation: awarded = A's 6, B's 6,
+C's 6 and D's 3 = **21**; received = 7+6+5+3 = **21**.
+
+### D — three films, the smallest round that can run
+
+3 films, so each voter ranks up to 2; first place is worth 2.
+
+| Member | Points received | Skip penalty | Round score |
+|---|---|---|---|
+| A | B:2 + C:2 = 4 | — | **4** |
+| B | A:2 + C:1 = 3 | — | **3** |
+| C | A:1 + B:1 = 2 | — | **2** |
+
+Winner: **A**
+
+### E — skipping drives a score to 0
+
+4 films. A is skipped by everyone and also skips two films.
+
+| Member | Points received | Skip penalty | Round score |
+|---|---|---|---|
+| A | B:1* + C:1* + D:1* = 3 | −4 (2 skipped) | **0** (floored; raw −1) |
+| B | A:3 + C:3 + D:3 = 9 | −2 (1 skipped) | **7** |
+| C | A:1* + B:3 + D:2 = 6 | −2 (1 skipped) | **4** |
+| D | A:1* + B:2 + C:2 = 5 | −2 (1 skipped) | **3** |
+
+Winner: **B**. A participated and still scored 0 — nobody watched their film, and they skipped
+two themselves. This is the intended cost of skipping, not an edge case to be smoothed over.
+
+### F — near-total disengagement, and a round with no winner
+
+3 films. Only A ranks anything, and only one film.
+
+| Member | Points received | Skip penalty | Round score |
+|---|---|---|---|
+| A | B:1* + C:1* = 2 | −2 (1 skipped) | **0** |
+| B | A:2 + C:1* = 3 | −4 (2 skipped) | **0** (ranked nothing) |
+| C | A:1* + B:1* = 2 | −4 (2 skipped) | **0** (ranked nothing) |
+
+Winner: **none.** Every member scored 0, so no round win is recorded and the round contributes
+nothing to anyone's season total. B and C genuinely receive 3 and 2 points — note that B and C,
+despite ranking nothing themselves, still award 1 point to each *other's* film as well as to
+A's. `round_results` stores those totals; both score 0 for having ranked nothing.
+
+Conservation check: awarded = A's 2+1, B's 1+1, C's 1+1 = **7**; received = 2+3+2 = **7**.
+Every worked example here is machine-generated and the generator throws if the two sides
+disagree.
+
+---
+
+## Data model
+
+Postgres via Supabase, schema and queries in `packages/db` (Drizzle). Every table has RLS
+enabled and **no permissive policies** — all access is server-side through the API using the
+service role. See [Visibility and security rules](#visibility-and-security-rules).
+
+```
+profiles            id (= auth.users.id), display_name, created_at
+
+leagues             id, name, commissioner_id → profiles, time_zone (IANA),
+                    invite_code (unique), max_members, created_at
+                    -- max_members defaults to config.maxLeagueSize (5) and is CHECKed
+                    -- between config.minLeagueSize (3) and 5. There is no min_members
+                    -- column: the 3-member minimum is a precondition for starting a
+                    -- season, not a property of the league.
+
+league_members      league_id, user_id, role ('commissioner'|'member'),
+                    joined_at, departed_at, status ('active'|'departed')
+                    PK (league_id, user_id)
+                    -- A departed member keeps their row so past-season standings stay
+                    -- intact and attributable. They do NOT count toward max_members,
+                    -- do not count toward the 3-member precondition for starting a
+                    -- season, and cannot appear in any future season. Because the
+                    -- roster is locked during a season, status only ever changes
+                    -- before round 1 or between seasons.
+
+seasons             id, league_id, number, planned_rounds, drop_lowest (bool),
+                    status ('complete'|'abandoned'|null), settings_locked_at,
+                    champion_ids (uuid[]), started_at, ended_at
+                    -- status is NULL while running; setup-vs-active is derived from
+                    -- whether round 1 has opened. `abandoned` = ended early with fewer
+                    -- than 2 counting rounds, so no champion was determined.
+                    -- champion_ids is an array because titles can be shared.
+                    -- planned_rounds counts COUNTING rounds only: a commissioner adding
+                    -- a round increments it; an auto-appended replacement for a
+                    -- cancelled/expired round does not.
+
+rounds              id, season_id, index, prompt (nullable until set),
+                    opens_at, submission_closes_at, voting_opens_at, voting_closes_at,
+                    -- opens_at is an INPUT: it is set when the season starts (or when a
+                    -- prompt rebases the round) and the phase function reads it.
+                    -- The other three are a FLOOR: each effective deadline is
+                    -- max(stored, derived), so the stored value can only ever push a
+                    -- deadline LATER. That is how a commissioner's manual extension
+                    -- survives the cascade, and why a lagging tick can never shorten
+                    -- anyone's window.
+                    original_submission_deadline, extension_count,
+                    -- extension_count RECORDS how many extensions have been announced.
+                    -- It is never an input to scoring, phase, or the occurrence key --
+                    -- it under-counts whenever a tick was missed. The authoritative
+                    -- deadline is always the max() of the stored column and the derived
+                    -- value (see "Phase is derived"), so a stored column can lag behind
+                    -- without ever shortening a window.
+                    status ('active'|'cancelled'|'finalised'),
+                    cancelled_at, replaces_round_id
+                    UNIQUE (season_id, index)
+                    -- status holds ONLY non-derivable states; scheduled/submitting/
+                    -- watching/voting are computed from the timestamps. See
+                    -- "Phase is derived, not stored".
+                    -- Round N+1's timestamps are written when round N finalises, by
+                    -- chaining from round N's voting_closes_at plus the duration
+                    -- template. They are absolute instants from that moment on, so an
+                    -- extension to round N shifts round N+1 only if N+1 has not yet
+                    -- been materialised. A round with a null prompt cannot open: the
+                    -- season stalls in `scheduled` and the commissioner is emailed
+                    -- daily until a prompt is set. Setting the prompt REBASES all five
+                    -- timestamps from that moment using the duration template --
+                    -- including original_submission_deadline, which anchors the
+                    -- backstop. Miss it and a round stalled for 31 days would open
+                    -- already expired. A round stalled for a week must not open with a
+                    -- week already burnt off its submission window.
+
+films               tmdb_id (PK), title, release_year, runtime, overview,
+                    poster_path, backdrop_path, director, lead_actor,
+                    collection_id, trailer_key, cached_at
+                    -- server-side TMDB cache; never fetched from the browser
+
+submissions         id, round_id, user_id, tmdb_id → films, created_at, updated_at
+                    UNIQUE (round_id, user_id)   -- one film each
+                    UNIQUE (round_id, tmdb_id)   -- no duplicates in a round
+
+watches             id, round_id, user_id, submission_id, reaction (text), created_at
+                    UNIQUE (round_id, user_id, submission_id)
+                    -- A watch row means "I watched this". reaction is NOT NULL and must
+                    -- be non-empty after trimming -- the API rejects a blank string
+                    -- rather than storing it. "Leave this blank" in the placeholder
+                    -- means "don't create a watch row at all", i.e. you haven't seen it.
+
+votes               id, round_id, voter_id, submission_id, rank (int)
+                    UNIQUE (round_id, voter_id, submission_id)
+                    UNIQUE (round_id, voter_id, rank)
+                    CHECK  voter_id <> submission.user_id   -- enforced in core + trigger
+                    -- Ranks MUST be contiguous 1..k with no gaps. A ballot of {1,3} is
+                    -- rejected at the API, not silently scored. Scoring awards
+                    -- (E − rank + 1) points, so a gap would otherwise be ambiguous:
+                    -- it could mean "second place left empty" or "two films ranked".
+
+round_results       round_id, user_id, points_received, films_skipped, penalty,
+                    score, is_round_winner, finalised_at
+                    PK (round_id, user_id)
+                    -- Materialised once at finalisation; history is immutable.
+                    -- A row is written for EVERY active member. All columns are NOT
+                    -- NULL. A member who never submitted gets points_received 0,
+                    -- films_skipped 0, penalty 0, score 0 -- real zeroes, not nulls.
+                    -- The leaderboard and drop-lowest both need a 0 to work with;
+                    -- absent or null rows would make "your lowest round" ambiguous.
+                    -- (The worked-example tables render that case as "n/a" for human
+                    -- readability; the stored row is zeroes.)
+
+notifications       id, user_id, kind,
+                    subject_type ('round'|'season'), subject_id,
+                    occurrence (text, default ''), sent_at
+                    UNIQUE (user_id, kind, subject_type, subject_id, occurrence)
+                    -- Polymorphic subject because season_ended is season-level and has
+                    -- no round to key on.
+                    -- `occurrence` exists because several kinds legitimately REPEAT for
+                    -- the same subject and would otherwise be sendable only once ever.
+                    -- Each repeating kind derives it from the thing that changed:
+                    --   round_extended      -> the derived extension index, NOT
+                    --                          extension_count (which records only what
+                    --                          has been announced and under-counts
+                    --                          whenever a tick was missed). This kind
+                    --                          covers AUTO-extension only.
+                    --   deadline_extended   -> the new deadline. Fires when the
+                    --                          COMMISSIONER extends a live deadline by
+                    --                          hand, which the derived extension index
+                    --                          never moves. Without this kind a manual
+                    --                          extension of a stuck watching/voting
+                    --                          round would be silent -- and league-wide
+                    --                          visibility is the only check on that
+                    --                          power.
+                    --   submission_48h      -> the effective deadline it refers to;
+                    --   voting_48h             an extension moves the deadline, so the
+                    --                          new warning is a new occurrence
+                    --   prompt_needed       -> league-local date ('2027-03-04'), daily
+                    -- Everything else leaves it '' and is therefore once-only.
+```
+
+**`round_results` is written once and never updated.** Recomputing a finalised round is a bug,
+not a feature — it is how retroactive scoring changes would sneak in.
+
+---
+
+## API outline
+
+All data access goes through these routes. There is no direct database access from any
+client. Every route resolves the caller's session, then checks league membership before
+touching data. A mobile client calls exactly the same endpoints.
+
+```
+POST   /api/auth/code                 send a 6-digit sign-in code
+POST   /api/auth/verify               exchange code for a session
+PATCH  /api/me                        set or change my display name
+
+GET    /api/leagues                   leagues I belong to
+POST   /api/leagues                   create a league (I become commissioner)
+GET    /api/leagues/:id               league detail + current round + standings
+PATCH  /api/leagues/:id               commissioner: name, time zone
+POST   /api/leagues/:id/invite        commissioner: rotate invite code
+POST   /api/leagues/join              redeem an invite code
+DELETE /api/leagues/:id/members/:uid  commissioner: remove a member
+                                      (before round 1 or between seasons)
+DELETE /api/leagues/:id/members/me    leave a league
+                                      (before round 1 or between seasons)
+POST   /api/leagues/:id/transfer      commissioner: hand over the role
+                                      (before round 1 or between seasons)
+
+POST   /api/leagues/:id/seasons       commissioner: configure and start a season.
+                                      Requires >= 3 active members. Round 1 opens for
+                                      submissions IMMEDIATELY unless `opens_at` is given,
+                                      which is the moment the roster and drop-lowest lock.
+POST   /api/seasons/:id/rounds        commissioner: append a round mid-season (max 8)
+POST   /api/seasons/:id/end           commissioner: end a season early. Rejected while
+                                      the current round is `watching` or `voting`.
+
+GET    /api/rounds/:id                round detail, redacted by phase
+PATCH  /api/rounds/:id                commissioner: prompt (pre-open only) / deadlines.
+                                      Deadlines can only ever be pushed LATER — the
+                                      derivation takes max(stored, derived), so an
+                                      earlier value would be silently ignored. The API
+                                      rejects it rather than appearing to accept it.
+POST   /api/rounds/:id/cancel         commissioner: cancel a stalled round
+
+GET    /api/rounds/:id/search?q=      TMDB search, proxied server-side
+PUT    /api/rounds/:id/submission     create or change my pick (returns overlap warnings)
+DELETE /api/rounds/:id/submission     withdraw; blocked once the round has 3 submissions
+
+PUT    /api/rounds/:id/watches/:sid   mark watched + reaction
+PUT    /api/rounds/:id/ballot         save my ranking (idempotent, editable until close)
+GET    /api/rounds/:id/results        403 until finalised
+
+POST   /api/internal/tick             scheduler: advance rounds, send mail (bearer secret)
+```
+
+---
+
+## Visibility and security rules
+
+These are **tested**, not merely intended. See PLAN.md milestone verification.
+
+1. **Non-members see nothing.** Any request for a league, round, submission, ballot or
+   result by a non-member returns 404 — not 403, which would confirm the league exists.
+2. **Submitter identity is hidden until the round is finalised.** During `watching` and
+   `voting`, the API must not return `submissions.user_id`, nor anything derived from it,
+   nor an ordering that leaks it. This is a **security property, not a UX flourish**: the
+   simulation showed a player who can identify the leader's film and rank it last lifts their
+   title chances from 29.4% to 36.1%. Hiding submitters is what makes that attack impossible.
+3. **Reactions are hidden until finalised**, for the same reason.
+4. **Ballots are private to their author until the round finalises.** After finalisation,
+   results show the per-voter breakdown (`B:4 + C:4 + D:3 + E:2 = 13`). Since submitters are
+   revealed at the same moment, this means **every member can reconstruct every other
+   member's full ranking once the round closes** — you will know who ranked your film last.
+   That is intended, not a leak: it is the substance of results night. What matters is that
+   nothing is visible *while voting is open*, when it could change behaviour.
+5. **The commissioner has no visibility exemption.** They see exactly what members see.
+6. **RLS is enabled on every table with no permissive policies.** Clients hold an anon key
+   that can read nothing. The service-role key never leaves the server.
+7. **TMDB is proxied.** The API key is server-side only; the browser never sees it.
+
+---
+
+## Notifications
+
+Email only in v1, through a `Notifier` port so Expo push can be added later without touching
+league logic. Each notification is written to `notifications` before sending, under the unique
+key `(user_id, kind, subject_type, subject_id, occurrence)`, so a scheduler retry cannot
+double-send. Kinds that legitimately repeat vary `occurrence` so each repeat is a distinct
+row: a round extending again, the daily nudge for a missing prompt, and — easy to miss — the
+48-hour warnings, which must fire again against each *new* deadline once a round is extended.
+
+| Trigger | Sent to |
+|---|---|
+| Round opened for submissions | everyone |
+| Submission deadline in 48h | only those who haven't submitted |
+| Round at risk / deadline extended | everyone |
+| Lineup revealed, watching begins | everyone |
+| Voting opens | everyone |
+| Voting deadline in 48h | only those who haven't voted |
+| Results published | everyone |
+| Round cancelled or expired | everyone |
+| Commissioner extended a live deadline | everyone — this is the only visibility check on that power (see DECISIONS.md) |
+| Next round needs a prompt | commissioner only, daily until set |
+| Season ended, final standings | everyone |
+
+---
+
+## Edge cases
+
+| Situation | Behaviour |
+|---|---|
+| Two people pick the same film | Second is blocked at submit time and told which film it is. |
+| Film already used in an earlier round | Blocked, league-wide, across all seasons. |
+| Pick shares director / lead actor / franchise | Click-through warning naming the overlap; submission allowed. |
+| Member ranks a film they never marked watched | Allowed; prompts for the reaction inline. |
+| Member marks watched but never votes | Scores 0. Their skips still award 1 point to each other film. |
+| Member submits, then withdraws | Allowed only while the round has fewer than 3 submissions. Then treated as no submission: cannot vote, scores 0. |
+| Round reaches deadline with <3 submissions | Auto-extends, repeatedly, until it has 3. |
+| Round stalls in `submitting` | Commissioner cancels, or the 30-day backstop expires it. Neither is possible once the round reaches `watching`. |
+| Round stalls in `watching` or `voting` | Only the commissioner extending the deadline moves it. It can never be cancelled. |
+| Member withdraws, dropping the round below 3 | Rejected. Withdrawal is blocked once the round has reached 3 submissions. |
+| Replacement round after a cancellation | Needs its own prompt. The cancelled round's prompt is offered as a prefilled default. |
+| Round cancelled or expired | Doesn't count toward season length; replacement appended. |
+| Two members tie in a round | Shared round win; both count for the season tiebreak. |
+| Every member scores 0 in a round | No round win is recorded. The round still counts toward season length. |
+| Member participates but skips heavily | Score can reach 0, tying a no-show. Intended — see worked example E. |
+| Round N+1 has no prompt when N finalises | Season stalls in `scheduled`; commissioner emailed daily until a prompt is set. |
+| Ballot submitted with non-contiguous ranks | Rejected at the API. Ranks must be 1..k with no gaps. |
+| Commissioner tries to end a season mid-round | Rejected while `watching` or `voting`. Allowed while `scheduled`, `submitting` or `expired` (that round is discarded), and while `awaiting finalisation` (that round is finalised first and counts). |
+| Commissioner tries to pull a deadline earlier | Rejected. Deadlines only ever move later. |
+| Round extends, eating the watch window | Can't happen: watching and voting deadlines are derived from the effective submission close, so the whole chain shifts together. |
+| Extension crosses a DST boundary | Deadline stays at 20:00 league-local; durations are added in local calendar days, not fixed hours. |
+| Season ends in a points tie | Round wins → highest single round → shared title. |
+| Commissioner leaves before round 1 or between seasons | Ownership auto-transfers to the earliest-joined remaining member. If they were the only member, the league is deleted. |
+| Commissioner wants to hand over deliberately | `POST /api/leagues/:id/transfer`, same windows as leaving. Never mid-season. |
+| Someone tries to join a full league | Rejected with a clear message. |
+| Someone tries to join mid-season | Rejected; roster locked at round 1. |
+| TMDB is down | Search returns a clear error; cached film data continues to serve. |
+| Clock skew / scheduler outage | Phase is derived from timestamps, so display stays correct; only email is delayed. |
+
+---
+
+## Out of scope for v1
+
+Explicitly not built, and not to be built without a decision recorded in DECISIONS.md:
+
+- **Round chat threads** — v2. The round view carries a "coming soon" placeholder.
+- Push notifications, SMS
+- The Expo mobile app (the API is built so it can be added without rework)
+- Public or discoverable leagues; anything social beyond the invite link
+- Friend graph, follower relationships
+- Profiles, avatars, bios
+- Statistics beyond the season leaderboard and round wins
+- Leagues larger than 5 or smaller than 3
+- Multiple concurrent seasons in one league
+- Any scoring rule not listed in [Scoring](#scoring)
