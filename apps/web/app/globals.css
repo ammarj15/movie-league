@@ -1,0 +1,13 @@
+@import 'tailwindcss';
+
+@theme {
+  --color-ink: oklch(0.21 0.02 265);
+  --color-paper: oklch(0.98 0.005 265);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --color-ink: oklch(0.96 0.01 265);
+    --color-paper: oklch(0.17 0.02 265);
+  }
+}

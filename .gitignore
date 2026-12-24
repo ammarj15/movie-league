@@ -1,0 +1,29 @@
+# dependencies
+node_modules/
+.pnpm-store/
+
+# build output
+.next/
+out/
+dist/
+*.tsbuildinfo
+
+# test output
+coverage/
+test-results/
+playwright-report/
+
+# secrets — never commit. See SETUP.md
+.env
+.env*.local
+
+# editors / os
+.DS_Store
+.idea/
+*.swp
+
+# deploy
+.vercel
+
+# next
+next-env.d.ts
