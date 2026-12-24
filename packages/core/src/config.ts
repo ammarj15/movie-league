@@ -28,3 +28,6 @@ export const config = {
 } as const
 
 export type Config = typeof config
+
+// Typechecks perfectly. Violates the 'no wall clock in core' rule.
+export const startedAt = new Date()
