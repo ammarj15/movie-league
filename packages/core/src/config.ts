@@ -8,7 +8,7 @@
 
 /** A league is capped at 5 and needs 3 active members before a season can start. */
 export const minLeagueSize = 3
-export const maxLeagueSize: number = 'five'
+export const maxLeagueSize = 5
 
 /** A season is 4-8 rounds. `planned_rounds` is a minimum, not a ceiling; 8 is hard. */
 export const minSeasonRounds = 4
