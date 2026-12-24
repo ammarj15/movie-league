@@ -32,7 +32,12 @@ Steps 5–8 are needed before anyone else can use the app.
 
 - **Node 22 LTS or newer** (24 LTS recommended). Check: `node --version`
 - **pnpm**: `corepack enable && corepack prepare pnpm@latest --activate`. Check: `pnpm --version`
+  - If that fails with `Cannot find module .../bin/pnpm.cjs`, your corepack is too old:
+    the one bundled with Node 22 (0.34.0) looks for `bin/pnpm.cjs`, which pnpm 12 renamed
+    to `bin/pnpm.mjs`. Fix with `npm install -g corepack@latest`, then
+    `rm -rf ~/.cache/node/corepack/v1/pnpm` and run the activate again.
 - **git**: `git --version`
+- **`gh` CLI**: `brew install gh && gh auth login`
 
 Nothing to configure, nothing secret.
 
