@@ -227,7 +227,7 @@ describe('scoreRound', () => {
 
   it('honours a non-default scoring config', () => {
     const { results } = scoreRound(inputFor(examples['E - skipping drives a score to 0']!), {
-      pointsForSkippedFilm: 1,
+      skippedFilmPoints: 1,
       skipPenalty: 1,
       scoreFloor: 0,
     })
