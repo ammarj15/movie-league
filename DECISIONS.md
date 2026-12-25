@@ -229,6 +229,79 @@ and no direct clock access.
 **Why:** It's the part that must be correct, so it's the part that must be trivially testable.
 It's also what the Expo app will share.
 
+### Repo is public, so `main` can actually be protected
+**Chosen:** Public GitHub repo with a ruleset on `main`: PR required, no force-push, no
+deletion, `verify` must pass. Owner cannot bypass.
+**Alternatives:** Private repo with no enforcement; GitHub Pro at $4/month.
+**Why:** Branch protection and rulesets are unavailable on free **private** repos — the API
+returns `403 Upgrade to GitHub Pro or make this repository public`. Actions still *run* on a
+free private repo, so CI would have been green or red as normal; what's missing is the
+enforcement, and a protection rule nobody enforces is worse than none because it reads as a
+guarantee. Going public also makes the project legible as interview material.
+**Cost:** SPEC.md, DECISIONS.md and all code are world-readable. Checked before flipping: one
+commit, five markdown files, zero credential patterns in history. The real guard is unchanged
+— secrets live only in `apps/web/.env.local`, which `.gitignore` covers from M0 onward.
+
+### Tailwind v4 for styling
+**Chosen:** Tailwind v4 via `@tailwindcss/postcss`.
+**Alternatives:** CSS Modules; plain CSS.
+**Why:** Mobile-first at 375px is a hard requirement on every page, and M11 checks three
+breakpoints across the whole app. Tailwind makes responsive variants cheap and keeps the
+breakpoint set consistent, where hand-written media queries drift per component.
+**Cost:** Class-heavy markup, and a build-step dependency in the styling path.
+
+### TypeScript 6.0.3, not 7
+**Chosen:** TypeScript 6.0.3, pinned exactly.
+**Why:** TS 7 — the Go-native compiler — is `latest` on npm and much faster, but **both**
+`typescript-eslint` and `eslint-config-next` declare `typescript: ">=4.8.4 <6.1.0"`. Linting
+is part of `pnpm verify`, so running the type checker outside its linter's supported range
+would mean either dropping type-aware lint or living on an unsupported combination.
+**Cost:** Slower typechecks than TS 7 would give, on a codebase small enough not to notice.
+**Revisit:** when typescript-eslint ships TS 7 support. The pin is exact so the bump is
+deliberate rather than silent.
+
+### ESLint 10, wired up without `eslint-config-next`
+**Chosen:** ESLint 10 + `typescript-eslint` + `@next/eslint-plugin-next` +
+`eslint-plugin-react-hooks`, composed by hand in `eslint.config.mjs`.
+**Alternatives:** ESLint 9 with the full `eslint-config-next`.
+**Why:** `eslint-config-next` transitively requires `eslint-plugin-react`, `jsx-a11y` and
+`import`, none of which support ESLint 10 yet. Staying on ESLint 9 would have kept them — but
+npm marks **eslint@9 deprecated and no longer supported**, and running an unsupported linter
+to get convenience rules is the wrong trade. The two plugins that carry real bug-catching
+value (`@next/next` for Next correctness, `react-hooks` for rules-of-hooks) both work on
+ESLint 10 and are wired directly.
+**Cost:** No `jsx-a11y` rules until that plugin supports ESLint 10. Accessibility is M11's
+remit; revisit it there.
+
+### CI installs pnpm with `pnpm/action-setup`, not corepack
+**Chosen:** `pnpm/action-setup@v6`, reading the version from `packageManager` in package.json.
+**Why:** The corepack bundled with Node 22 (0.34.0) **cannot launch pnpm 12 at all** — it
+resolves `bin/pnpm.cjs`, which pnpm 12 renamed to `bin/pnpm.mjs`, and dies with
+MODULE_NOT_FOUND. It bit us on the first command of this milestone. Pinning the installer
+rather than depending on whichever corepack a runner image happens to ship removes a class of
+failure that has nothing to do with our code.
+**Cost:** One more third-party action in the CI path.
+
+### Database tests run on PGlite, not Docker or a shared database
+**Chosen:** PGlite — real Postgres compiled to WASM, in-process in Vitest, fresh per test
+file. Two Supabase projects alongside it: one production, one staging.
+**Alternatives:** Docker + Supabase CLI; a hand-written in-memory fake; pointing tests at the
+production database and truncating.
+**Why:** SPEC.md's data model leans on database constraints as correctness guarantees, not as
+belt-and-braces — `UNIQUE (round_id, user_id)`, `UNIQUE (round_id, voter_id, rank)`, the
+`voter_id <> submission.user_id` check, and the notification dedup key. A fake tests our
+reimplementation of those rules, which always passes, and has no opinion about the races they
+exist to stop. PGlite gets real Postgres semantics with no container, no daemon, nothing to
+install in CI, and a fresh database in milliseconds — which is also what keeps the full-season
+test of M8 honest about running in seconds. Truncating the production database from a test
+suite is one `.env` mix-up away from deleting real data.
+**Caveat:** PGlite's handling of RLS *policies* is reported to differ from server Postgres.
+It matters little here because our design has **zero policies** — RLS is a blanket deny and all
+access is service-role — so the automated assertion is a catalog query (`relrowsecurity`,
+`pg_policies` count). The live anon-key proof runs once against staging with `psql`, which
+M1 already requires.
+**Cost:** Two Supabase projects, which is exactly the free plan's limit of 2 active.
+
 ---
 
 ## Things we got wrong

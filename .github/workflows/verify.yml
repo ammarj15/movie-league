@@ -1,0 +1,32 @@
+name: verify
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      # pnpm is installed from the `packageManager` field in package.json rather than
+      # via corepack: the corepack bundled with Node 22 cannot launch pnpm 12 (it looks
+      # for bin/pnpm.cjs, which pnpm 12 renamed to bin/pnpm.mjs). See DECISIONS.md.
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      # typecheck -> lint -> test, failing on the first error.
+      - run: pnpm verify
