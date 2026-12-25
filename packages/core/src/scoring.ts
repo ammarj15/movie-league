@@ -34,6 +34,7 @@ export interface ScoringConfig {
   readonly skippedFilmPoints: number
   readonly skipPenalty: number
   readonly scoreFloor: number
+  readonly minSubmissionsPerRound: number
 }
 
 /** One `round_results` row. A member who never submitted gets real zeroes, not nulls. */
@@ -76,7 +77,17 @@ interface Validated {
   readonly rankings: ReadonlyMap<MemberId, readonly SubmissionId[]>
 }
 
-function validate(round: RoundInput): Validated {
+function validate(round: RoundInput, scoring: ScoringConfig): Validated {
+  // A round below the minimum never leaves `submitting`, so scoring one means something
+  // upstream is wrong. A 2-film round in particular is degenerate -- it always ends 1-1,
+  // every time, with no winner. See DECISIONS.md, "Rounds wait for 3 submissions".
+  if (round.submissions.length < scoring.minSubmissionsPerRound) {
+    fail(
+      `a round needs ${scoring.minSubmissionsPerRound} submissions to be scored, got ` +
+        `${round.submissions.length}`,
+    )
+  }
+
   const members = new Set<MemberId>()
   for (const userId of round.members) {
     if (members.has(userId)) fail(`duplicate member ${userId}`)
@@ -128,7 +139,7 @@ export function roundBreakdown(
   round: RoundInput,
   scoring: ScoringConfig = config,
 ): readonly Award[] {
-  const { eligibleFilms, submissions, rankings } = validate(round)
+  const { eligibleFilms, submissions, rankings } = validate(round, scoring)
   const awards: Award[] = []
 
   for (const submission of submissions) {
@@ -159,7 +170,7 @@ export function roundBreakdown(
  * non-voter whose film scored well can have `points_received - penalty > 0`.
  */
 export function scoreRound(round: RoundInput, scoring: ScoringConfig = config): RoundScore {
-  const { eligibleFilms, submissions, rankings } = validate(round)
+  const { eligibleFilms, submissions, rankings } = validate(round, scoring)
 
   const received = new Map<MemberId, number>()
   const skipped = new Map<MemberId, number>()

@@ -28,6 +28,13 @@ const season = (rounds: readonly FinalisedRound[], dropLowest = true): SeasonInp
   dropLowest,
 })
 
+/**
+ * SPEC.md forbids a league below three members, so the two-player tiebreak fixtures carry
+ * a third who scores 0 in every round. Z changes no total, no round winner and no
+ * tiebreak, but keeps each fixture a league that could actually exist.
+ */
+const withZ = (scores: Readonly<Record<string, number>>) => ({ ...scores, Z: 0 })
+
 const fourRounds = [
   round('r1', { A: 9, B: 7, C: 5, D: 3 }),
   round('r2', { A: 0, B: 12, C: 12, D: 8 }),
@@ -88,15 +95,19 @@ describe('seasonStandings', () => {
 
 describe('drop-lowest thresholds', () => {
   const three = [
-    round('r1', { A: 6, B: 5 }),
-    round('r2', { A: 2, B: 3 }),
-    round('r3', { A: 2, B: 2 }),
+    round('r1', withZ({ A: 6, B: 5 })),
+    round('r2', withZ({ A: 2, B: 3 })),
+    round('r3', withZ({ A: 2, B: 2 })),
   ]
 
   it('applies at three counting rounds', () => {
     const { dropApplied, rows } = seasonStandings(season(three))
     expect(dropApplied).toBe(true)
-    expect(rows.map((r) => r.totalPoints)).toEqual([8, 8])
+    expect(rows.map((r) => [r.userId, r.totalPoints])).toEqual([
+      ['A', 8],
+      ['B', 8],
+      ['Z', 0],
+    ])
   })
 
   it('is withheld below three counting rounds even when the setting is on', () => {
@@ -105,6 +116,7 @@ describe('drop-lowest thresholds', () => {
     expect(rows.map((r) => [r.userId, r.totalPoints])).toEqual([
       ['A', 8],
       ['B', 8],
+      ['Z', 0],
     ])
   })
 })
@@ -113,14 +125,15 @@ describe('the tiebreak chain', () => {
   it('breaks a points tie on round wins', () => {
     const { rows, championIds } = seasonStandings(
       season([
-        round('r1', { A: 5, B: 4 }),
-        round('r2', { A: 4, B: 5 }),
-        round('r3', { A: 3, B: 2 }),
+        round('r1', withZ({ A: 5, B: 4 })),
+        round('r2', withZ({ A: 4, B: 5 })),
+        round('r3', withZ({ A: 3, B: 2 })),
       ]),
     )
     expect(rows.map((r) => [r.userId, r.totalPoints, r.roundWins])).toEqual([
       ['A', 9, 2],
       ['B', 9, 1],
+      ['Z', 0, 0],
     ])
     expect(championIds).toEqual(['A'])
   })
@@ -128,14 +141,15 @@ describe('the tiebreak chain', () => {
   it('breaks a round-wins tie on the highest single round', () => {
     const { rows, championIds } = seasonStandings(
       season([
-        round('r1', { A: 6, B: 5 }),
-        round('r2', { A: 2, B: 3 }),
-        round('r3', { A: 2, B: 2 }),
+        round('r1', withZ({ A: 6, B: 5 })),
+        round('r2', withZ({ A: 2, B: 3 })),
+        round('r3', withZ({ A: 2, B: 2 })),
       ]),
     )
     expect(rows.map((r) => [r.userId, r.totalPoints, r.roundWins, r.bestRoundScore])).toEqual([
       ['A', 8, 2, 6],
       ['B', 8, 2, 5],
+      ['Z', 0, 0, 0],
     ])
     expect(championIds).toEqual(['A'])
   })
@@ -143,12 +157,16 @@ describe('the tiebreak chain', () => {
   it('shares the title when every tiebreak is level', () => {
     const { rows, championIds } = seasonStandings(
       season([
-        round('r1', { A: 5, B: 5 }),
-        round('r2', { A: 3, B: 1 }),
-        round('r3', { A: 1, B: 3 }),
+        round('r1', withZ({ A: 5, B: 5 })),
+        round('r2', withZ({ A: 3, B: 1 })),
+        round('r3', withZ({ A: 1, B: 3 })),
       ]),
     )
-    expect(rows.every((r) => r.rank === 1)).toBe(true)
+    expect(rows.map((r) => [r.userId, r.rank])).toEqual([
+      ['A', 1],
+      ['B', 1],
+      ['Z', 3],
+    ])
     expect(championIds).toEqual(['A', 'B'])
   })
 
@@ -156,14 +174,15 @@ describe('the tiebreak chain', () => {
     // A's only outright win is r1, which is also A's lowest and therefore dropped.
     const { rows, championIds } = seasonStandings(
       season([
-        round('r1', { A: 1, B: 0 }),
-        round('r2', { A: 5, B: 5 }),
-        round('r3', { A: 5, B: 5 }),
+        round('r1', withZ({ A: 1, B: 0 })),
+        round('r2', withZ({ A: 5, B: 5 })),
+        round('r3', withZ({ A: 5, B: 5 })),
       ]),
     )
     expect(rows.map((r) => [r.userId, r.totalPoints, r.roundWins, r.droppedRoundId])).toEqual([
       ['A', 10, 3, 'r1'],
       ['B', 10, 2, 'r1'],
+      ['Z', 0, 0, 'r1'],
     ])
     expect(championIds).toEqual(['A'])
   })
@@ -172,50 +191,64 @@ describe('the tiebreak chain', () => {
     // A scores the same in all three, so whichever round is dropped is also A's best.
     const { rows } = seasonStandings(
       season([
-        round('r1', { A: 4, B: 9 }),
-        round('r2', { A: 4, B: 0 }),
-        round('r3', { A: 4, B: 0 }),
+        round('r1', withZ({ A: 4, B: 9 })),
+        round('r2', withZ({ A: 4, B: 0 })),
+        round('r3', withZ({ A: 4, B: 0 })),
       ]),
     )
     expect(rows.map((r) => [r.userId, r.totalPoints, r.bestRoundScore, r.droppedRoundId])).toEqual([
       ['B', 9, 9, 'r2'],
       ['A', 8, 4, 'r1'],
+      ['Z', 0, 0, 'r1'],
     ])
   })
 })
 
 describe('a season too short to crown anyone', () => {
   it('records no champion below two counting rounds', () => {
-    const { championIds, isAbandoned, rows } = seasonStandings(
-      season([round('r1', { A: 4, B: 2 })]),
+    const { championIds, championUndecided, rows } = seasonStandings(
+      season([round('r1', withZ({ A: 4, B: 2 }))]),
     )
-    expect(isAbandoned).toBe(true)
+    expect(championUndecided).toBe(true)
     expect(championIds).toEqual([])
     expect(rows.every((r) => !r.isChampion)).toBe(true)
-    expect(rows.map((r) => r.totalPoints)).toEqual([4, 2])
+    expect(rows.map((r) => r.totalPoints)).toEqual([4, 2, 0])
   })
 
   it('crowns a champion at two counting rounds', () => {
-    const { championIds, isAbandoned } = seasonStandings(
-      season([round('r1', { A: 4, B: 2 }), round('r2', { A: 1, B: 2 })]),
+    const { championIds, championUndecided } = seasonStandings(
+      season([round('r1', withZ({ A: 4, B: 2 })), round('r2', withZ({ A: 1, B: 2 }))]),
     )
-    expect(isAbandoned).toBe(false)
+    expect(championUndecided).toBe(false)
     expect(championIds).toEqual(['A'])
   })
 
   it('returns zeroed rows for a season with no finalised rounds', () => {
-    const { rows, championIds, isAbandoned, dropApplied } = seasonStandings({
-      members: ['A', 'B'],
+    const { rows, championIds, championUndecided, dropApplied } = seasonStandings({
+      members: ['A', 'B', 'Z'],
       rounds: [],
       dropLowest: true,
     })
     expect(rows.map((r) => [r.userId, r.totalPoints, r.bestRoundScore])).toEqual([
       ['A', 0, 0],
       ['B', 0, 0],
+      ['Z', 0, 0],
     ])
     expect(championIds).toEqual([])
-    expect(isAbandoned).toBe(true)
+    expect(championUndecided).toBe(true)
     expect(dropApplied).toBe(false)
+  })
+
+  it('shares the title between everyone when the whole season scored 0', () => {
+    // SPEC.md says an all-zero *round* has no winner but is silent on an all-zero season,
+    // and "champion is the highest season total" carries no exception. Reachable by
+    // repeating worked example F. Pinned so the behaviour is on the record rather than an
+    // accident -- see DECISIONS.md, "An all-zero season still crowns everyone".
+    const flat = ['r1', 'r2', 'r3', 'r4'].map((id) => round(id, { A: 0, B: 0, Z: 0 }))
+    const { championIds, championUndecided, rows } = seasonStandings(season(flat))
+    expect(championUndecided).toBe(false)
+    expect(championIds).toEqual(['A', 'B', 'Z'])
+    expect(rows.every((r) => r.rank === 1 && r.totalPoints === 0 && r.roundWins === 0)).toBe(true)
   })
 })
 
@@ -240,5 +273,11 @@ describe('seasonStandings input validation', () => {
     expect(() =>
       seasonStandings(season([round('r1', { A: 1, B: 2 }), round('r1', { A: 2, B: 1 })], false)),
     ).toThrow()
+  })
+
+  it('rejects more counting rounds than a season can have', () => {
+    const nine = Array.from({ length: 9 }, (_, i) => round(`r${i}`, withZ({ A: 1, B: 2 })))
+    expect(() => seasonStandings(season(nine, false))).toThrow()
+    expect(() => seasonStandings(season(nine.slice(0, 8), false))).not.toThrow()
   })
 })

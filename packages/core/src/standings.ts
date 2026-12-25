@@ -24,6 +24,7 @@ export interface SeasonInput {
 export interface SeasonConfig {
   readonly minCountingRoundsForDropLowest: number
   readonly minCountingRoundsForChampion: number
+  readonly maxSeasonRounds: number
 }
 
 export interface StandingRow {
@@ -47,11 +48,28 @@ export interface SeasonStandings {
   readonly countingRounds: number
   readonly dropApplied: boolean
   readonly championIds: readonly MemberId[]
-  /** Too few counting rounds to name a champion; `seasons.status` becomes `abandoned`. */
-  readonly isAbandoned: boolean
+  /**
+   * Too few counting rounds for a champion to mean anything, so `championIds` is empty.
+   *
+   * This is NOT `seasons.status = 'abandoned'`, and M8 must not write it as one. A season
+   * one round in reports `true` here and is perfectly healthy; `abandoned` additionally
+   * requires that the season has *ended*. This flag answers only "could these rounds crown
+   * anyone", which is the same question for a live leaderboard and a final standing --
+   * SPEC.md requires both to use one rule.
+   */
+  readonly championUndecided: boolean
 }
 
-function scoresByMember(season: SeasonInput): Map<MemberId, MemberRoundResult[]> {
+function scoresByMember(
+  season: SeasonInput,
+  seasonConfig: SeasonConfig,
+): Map<MemberId, MemberRoundResult[]> {
+  if (season.rounds.length > seasonConfig.maxSeasonRounds) {
+    throw new ScoringError(
+      `a season counts at most ${seasonConfig.maxSeasonRounds} rounds, got ${season.rounds.length}`,
+    )
+  }
+
   const roster = new Set(season.members)
   if (roster.size !== season.members.length) {
     throw new ScoringError('duplicate member in the roster')
@@ -90,7 +108,13 @@ function scoresByMember(season: SeasonInput): Map<MemberId, MemberRoundResult[]>
   return byMember
 }
 
-/** Index of the lowest score; ties resolve to the earliest round, so the drop is stable. */
+/**
+ * Index of the lowest score; ties resolve to the earliest round, so the drop is stable.
+ *
+ * Exactly one round is dropped and the count is deliberately not configurable: SPEC.md
+ * fixes it at one for every season length, which is what lets the commissioner add a
+ * round mid-season without retroactively rescoring the earlier ones.
+ */
 function lowestScoreIndex(scores: readonly number[]): number {
   let lowest = 0
   for (let i = 1; i < scores.length; i++) {
@@ -103,7 +127,7 @@ export function seasonStandings(
   season: SeasonInput,
   seasonConfig: SeasonConfig = config,
 ): SeasonStandings {
-  const byMember = scoresByMember(season)
+  const byMember = scoresByMember(season, seasonConfig)
   const countingRounds = season.rounds.length
   const dropApplied =
     season.dropLowest && countingRounds >= seasonConfig.minCountingRoundsForDropLowest
@@ -139,11 +163,11 @@ export function seasonStandings(
     a.roundWins === b.roundWins &&
     a.bestRoundScore === b.bestRoundScore
 
-  const isAbandoned = countingRounds < seasonConfig.minCountingRoundsForChampion
+  const championUndecided = countingRounds < seasonConfig.minCountingRoundsForChampion
   let rank = 0
   const rows = ordered.map((row, index) => {
     if (index === 0 || !level(row, ordered[index - 1]!)) rank = index + 1
-    return { ...row, rank, isChampion: !isAbandoned && rank === 1 }
+    return { ...row, rank, isChampion: !championUndecided && rank === 1 }
   })
 
   return {
@@ -151,6 +175,6 @@ export function seasonStandings(
     countingRounds,
     dropApplied,
     championIds: rows.filter((r) => r.isChampion).map((r) => r.userId),
-    isAbandoned,
+    championUndecided,
   }
 }

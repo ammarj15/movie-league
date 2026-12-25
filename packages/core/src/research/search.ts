@@ -99,17 +99,30 @@ const emptyCounts = (): Mutable => ({
  * every call -- the saving is the harness not re-allocating constants a few million times.
  */
 interface Fixture {
+  readonly films: number
+  /** Index of the first member with no submission, or -1 when everyone submitted. */
+  readonly noShowIndex: number
   readonly space: readonly (readonly Ballot[])[]
   readonly build: (ballots: readonly Ballot[]) => RoundInput
 }
 
-function fixture(films: number): Fixture {
-  const members = Array.from({ length: films }, (_, i) => member(i))
-  const submissions = members.map((userId, i) => ({ id: film(i), userId }))
+/**
+ * `nonSubmitters` adds members who have no film in the round. They are what invariant 3
+ * is measured against, so without at least one the invariant has nothing to compare to
+ * and degenerates into "score >= 0".
+ */
+function fixture(films: number, nonSubmitters = 0): Fixture {
+  const members = Array.from({ length: films + nonSubmitters }, (_, i) => member(i))
+  const submissions = members.slice(0, films).map((userId, i) => ({ id: film(i), userId }))
   const space = ballotSpace(films).map((ballots, voter) =>
     ballots.map((ranking): Ballot => ({ voterId: member(voter), ranking })),
   )
-  return { space, build: (ballots) => ({ members, submissions, ballots }) }
+  return {
+    films,
+    noShowIndex: nonSubmitters > 0 ? films : -1,
+    space,
+    build: (ballots) => ({ members, submissions, ballots }),
+  }
 }
 
 /**
@@ -123,11 +136,14 @@ function examine(
   acc: Mutable,
 ): void {
   acc.configurations++
-  const films = ballots.length
+  const films = fix.films
   const base = scoreRound(fix.build(ballots), scoring).results
 
+  // Against a real no-show's row where the fixture has one, against the 0 a no-show
+  // scores by rule where it does not.
+  const noShow = fix.noShowIndex >= 0 ? base[fix.noShowIndex]!.score : 0
   for (let i = 0; i < films; i++) {
-    if (ballots[i]!.ranking.length > 0 && base[i]!.score < 0) acc.participantBelowNoShow++
+    if (ballots[i]!.ranking.length > 0 && base[i]!.score < noShow) acc.participantBelowNoShow++
   }
 
   const focal = ballots[0]!.ranking
@@ -155,8 +171,12 @@ function examine(
 }
 
 /** Every configuration of every voter's ballot. 125 at 3 films, 65,536 at 4. */
-export function exhaustiveSearch(films: number, scoring: ScoringConfig): SearchCounts {
-  const fix = fixture(films)
+export function exhaustiveSearch(
+  films: number,
+  scoring: ScoringConfig,
+  nonSubmitters = 0,
+): SearchCounts {
+  const fix = fixture(films, nonSubmitters)
   const acc = emptyCounts()
   const chosen = new Array<Ballot>(films)
 

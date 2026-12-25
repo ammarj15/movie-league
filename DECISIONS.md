@@ -153,6 +153,19 @@ costs ~60s. Neither tier samples more thinly than the other.
 5-film configurations. Measured and accepted rather than traded away: shrinking the sample to
 keep the suite fast would make the figures in SPEC.md stop meaning anything.
 
+### An all-zero season still crowns everyone, and SPEC.md does not cover it
+**Chosen:** `seasonStandings` applies "champion is the highest season total" literally. If
+every member finishes a season on 0, they all tie at rank 1 and all share the title.
+**Alternatives:** no champion, mirroring the all-zero *round* rule; `abandoned` status.
+**Why:** SPEC.md states the no-winner rule for a round and says nothing about a season, and
+the season rule it does state carries no exception. Inventing one in `packages/core` would put
+behaviour in the code that the specification does not describe, which is the thing this repo
+is organised to prevent. The case needs a season in which *every* round was all-zero — six
+consecutive repetitions of worked example F.
+**Cost:** a technically absurd champion in a situation nobody will reach. Pinned by a test so
+it is a decision on the record rather than an accident, and flagged for the user: if the
+answer should be "no champion", SPEC.md needs the sentence first.
+
 ### 1-based scale kept (3,2,1 with skipped = 1)
 **Chosen:** First place scores E (films you could rank), down to 1; a skipped film gets 1.
 **Alternatives:** 0-based (2,1,0 with skipped = 0); 1-based awards with skipped = 0.

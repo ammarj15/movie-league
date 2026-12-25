@@ -9,7 +9,6 @@ export {
   skippedFilmPoints,
   skipPenalty,
   scoreFloor,
-  roundsDropped,
   minCountingRoundsForDropLowest,
   minCountingRoundsForChampion,
   submittingDays,

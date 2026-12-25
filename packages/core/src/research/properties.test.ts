@@ -34,6 +34,22 @@ describe('invariant 1: a ranked film never receives less than a skipped one', ()
   })
 })
 
+describe('invariant 3: a participant never finishes below a no-show', () => {
+  // The configuration searches are fully-subscribed rounds, so they have no no-show to
+  // compare against and the check degenerates into "score >= 0". This one adds a member
+  // with no film, which is the case SPEC.md actually states.
+  const withNoShow = exhaustiveSearch(4, chosen, 1)
+
+  it('holds across every 4-film configuration with a member who never submitted', () => {
+    expect(withNoShow.configurations).toBe(65_536)
+    expect(withNoShow.participantBelowNoShow).toBe(0)
+  })
+
+  it('still holds at penalty 1', () => {
+    expect(exhaustiveSearch(4, penaltyOne, 1).participantBelowNoShow).toBe(0)
+  })
+})
+
 describe('exhaustive search, 3-film rounds', () => {
   const atTwo = exhaustiveSearch(3, chosen)
   const atOne = exhaustiveSearch(3, penaltyOne)

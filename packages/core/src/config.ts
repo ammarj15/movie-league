@@ -30,9 +30,10 @@ export const scoreFloor = 0
 
 /**
  * Season scoring. Exactly one round is ever dropped, at any season length, so adding a
- * round mid-season can never change how an earlier round was scored.
+ * round mid-season can never change how an earlier round was scored. That count is not a
+ * constant here on purpose -- SPEC.md fixes it at one, and a knob that must never move
+ * reads like a knob that may.
  */
-export const roundsDropped = 1
 export const minCountingRoundsForDropLowest = 3
 export const minCountingRoundsForChampion = 2
 
@@ -60,7 +61,6 @@ export const config = {
   skippedFilmPoints,
   skipPenalty,
   scoreFloor,
-  roundsDropped,
   minCountingRoundsForDropLowest,
   minCountingRoundsForChampion,
   submittingDays,

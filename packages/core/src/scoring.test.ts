@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { config } from './config'
 import { roundBreakdown, scoreRound, type Ballot, type MemberId, type RoundInput } from './scoring'
 
 /**
@@ -226,14 +227,34 @@ describe('scoreRound', () => {
   })
 
   it('honours a non-default scoring config', () => {
-    const { results } = scoreRound(inputFor(examples['E - skipping drives a score to 0']!), {
-      skippedFilmPoints: 1,
-      skipPenalty: 1,
-      scoreFloor: 0,
-    })
-    const a = results.find((r) => r.userId === 'A')
+    const example = inputFor(examples['E - skipping drives a score to 0']!)
+    const atPenaltyOne = scoreRound(example, { ...config, skipPenalty: 1 })
+    const a = atPenaltyOne.results.find((r) => r.userId === 'A')
     expect(a?.penalty).toBe(2)
     expect(a?.score).toBe(1)
+
+    // The floor and the skip award are configurable too, and the property search varies
+    // them -- so each needs to actually reach the arithmetic.
+    const atFloorOne = scoreRound(example, { ...config, scoreFloor: 1 })
+    expect(atFloorOne.results.find((r) => r.userId === 'A')?.score).toBe(1)
+
+    const generousSkip = scoreRound(example, { ...config, skippedFilmPoints: 2 })
+    expect(generousSkip.results.find((r) => r.userId === 'A')?.pointsReceived).toBe(6)
+  })
+
+  it('refuses to score a round that never had enough submissions to run', () => {
+    // SPEC.md: a round below 3 submissions never leaves `submitting`. A 2-film round is
+    // degenerate -- it always ends 1-1. See DECISIONS.md.
+    expect(() =>
+      scoreRound({
+        members: ['A', 'B'],
+        submissions: [
+          { id: 'film-A', userId: 'A' },
+          { id: 'film-B', userId: 'B' },
+        ],
+        ballots: [{ voterId: 'A', ranking: ['film-B'] }],
+      }),
+    ).toThrow()
   })
 
   it.each([
