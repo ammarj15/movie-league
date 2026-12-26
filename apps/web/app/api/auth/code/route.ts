@@ -17,7 +17,14 @@ export async function POST(request: Request): Promise<Response> {
   if (!email || !isEmail(email)) return badRequest('a valid email address is required')
 
   const supabase = await createSupabaseServerClient()
-  await supabase.auth.signInWithOtp({ email })
+  const { error } = await supabase.auth.signInWithOtp({ email })
+
+  // Logged, never returned. The caller must not be able to tell a delivery failure from
+  // a success -- that is the oracle this route exists to avoid -- but swallowing the
+  // error entirely makes a misconfigured sender indistinguishable from a slow inbox.
+  // Before custom SMTP, Supabase's built-in sender refuses every address outside your
+  // Supabase organisation, and this line is the only place that will say so.
+  if (error) console.error('[auth/code] Supabase refused to send:', error.message)
 
   return ok({ sent: true })
 }
