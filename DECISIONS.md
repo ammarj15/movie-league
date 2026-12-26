@@ -336,6 +336,74 @@ access is service-role — so the automated assertion is a catalog query (`relro
 M1 already requires.
 **Cost:** Two Supabase projects, which is exactly the free plan's limit of 2 active.
 
+### Drizzle over Postgres for data; Supabase only for auth
+**Chosen:** All reads and writes go through Drizzle on a direct Postgres connection. The
+Supabase client is used for sign-in codes and the session cookie, and nothing else.
+**Alternatives:** `supabase-js` with the service-role key for data too.
+**Why:** The access model is already "RLS on, zero policies, everything server-side", so
+PostgREST adds a second query language, a second authorisation story and a second place for
+a policy to appear, in exchange for nothing we need. It also means `SUPABASE_SECRET_KEY` is
+not read anywhere in M1 — the key that bypasses all RLS is simply not in play — and the
+queries under test on PGlite are the same queries that run in production.
+**Cost:** No realtime subscriptions without adding the client back. Nothing in SPEC.md wants
+them.
+
+### Two connection strings: transaction pooler at runtime, session pooler for migrations
+**Chosen:** `DATABASE_URL` on `…pooler.supabase.com:6543` with `prepare: false` and `max: 1`;
+`MIGRATION_DATABASE_URL` on `…pooler.supabase.com:5432` for drizzle-kit.
+**Alternatives:** One URL for both; the direct `db.<ref>.supabase.co:5432` connection.
+**Why:** Vercel is serverless, so connections are many, short-lived and concurrent — which is
+what transaction mode exists for. Transaction mode does not support prepared statements, so
+`prepare: false` is required, not cautious; leaving it on fails under concurrency rather than
+on the first query, which reads as a flake. drizzle-kit needs a real session and cannot run
+there. The direct connection, which the dashboard offers first, is **IPv6-only** without the
+paid add-on: it works from a laptop and fails from Vercel and GitHub Actions.
+**Cost:** Two variables to keep in step, and a password rotation changes both.
+
+### Profiles are created by our API, not by a trigger on `auth.users`
+**Chosen:** `POST /api/auth/verify` creates the profile row after a successful code exchange.
+**Alternatives:** The usual Supabase pattern — a Postgres trigger on `auth.users` inserting
+into `public.profiles`.
+**Why:** SPEC.md's sign-in flow says first sign-in creates a profile **with a display name**,
+and the display name is the member's to choose. A trigger would have to invent one in SQL,
+and the choice of fallback is product behaviour. Keeping it in the API also keeps `auth` a
+schema we read and never write, which is what lets Drizzle own the whole migration story.
+**Cost:** A user could exist in `auth.users` with no profile if the verify route failed
+between the two. Harmless: the next sign-in creates it, because `ensureProfile` is idempotent.
+
+### Pages read through the query layer; writes go through the API
+**Chosen:** Server Components call `packages/db` directly. Mutations go over `/api/*`.
+**Alternatives:** Pages `fetch()` our own API with the session cookie forwarded.
+**Why:** CLAUDE.md's rule is that league logic lives in `core` and `db` and never in a
+component or a route handler — which this obeys: a page renders rows and decides nothing. The
+API exists so a mobile client has the same capabilities, not so the web app has to make an
+HTTP round trip to its own server to read a list. Fetching ourselves would also mean an
+absolute URL and manual cookie forwarding on every page, which is two more things to get
+wrong than the rule is worth.
+**Cost:** Two call paths to the same data. Mitigated by both going through the same query
+functions, and by the 404 rule living inside `getLeagueForMember` rather than in either caller.
+
+### The invite alphabet is 32 characters, not 36 or 31
+**Chosen:** `A-Z0-9` minus `O`, `I`, `0` and `1` — exactly 32 — folded from one random byte
+per character.
+**Alternatives:** All 36; 31 after also dropping `L`.
+**Why:** 256 is a whole number of 32s, so every character is reachable from exactly 8 byte
+values and the mapping is unbiased. At 31 or 36 the early characters are measurably more
+likely — the same modulo-bias mistake the first version of the M2 property search made, and a
+cheap one to avoid by choosing the alphabet size rather than by resampling. With `0` and `1`
+gone, `L` is no longer confusable and stays.
+**Cost:** 32^6 ≈ 1.07 billion codes instead of 36^6 ≈ 2.2 billion. Irrelevant at a few dozen
+leagues.
+
+### Serialising responses field by field
+**Chosen:** Every API response names its fields explicitly; no `...row`.
+**Why:** SPEC.md § Visibility has columns that must not be returned until a round finalises —
+`submissions.user_id` above all. With a spread, a column added by a later milestone appears in
+every response the moment it exists, and the test that would have caught it is the one nobody
+wrote. Naming fields makes the default "not returned".
+**Cost:** A line per column, and a new field is invisible until it is added here.
+
+
 ---
 
 ## Things we got wrong
@@ -393,3 +461,28 @@ point scales as "genuinely different systems" when they are identical.
 **Fix:** restricted the comparison to players with a film in the round. Result went from
 41,939 apparent differences to **0**.
 **Lesson:** when a result contradicts a proof, suspect the test before discarding the proof.
+
+### Trusted `onlyBuiltDependencies` to approve a build script under pnpm 12
+**Wrong because:** pnpm 11 removed that setting and reads it as **nothing, with no warning**.
+`pnpm config list` even echoes it back, so it looks configured. Every install kept failing
+with `ERR_PNPM_IGNORED_BUILDS` naming the exact package that had supposedly been approved —
+including `pnpm install --force`, which looks like it should re-evaluate and does not.
+**Fix:** `allowBuilds: { esbuild: true }`, a map rather than a list, in `pnpm-workspace.yaml`.
+
+### Asserted on Drizzle's error message instead of its cause
+**Wrong because:** Drizzle wraps a driver error as `Failed query: <the entire statement>` and
+puts the real one on `cause`. `rejects.toThrow(/invite_code/)` therefore matched the column
+name **inside the quoted SQL**, so the test passed whether the unique constraint fired or the
+insert succeeded and something unrelated threw afterwards. One constraint test in
+`packages/db` was green for exactly that reason before it was noticed.
+**Fix:** `testing/rejection.ts` returns the cause and only the cause, so the statement text
+can never satisfy an assertion.
+
+### Set a `casing` convention in drizzle-kit but not in `drizzle()`
+**Wrong because:** the option has to be given in both places. With it only in
+`drizzle.config.ts`, the generated DDL was correct snake_case and every runtime query asked
+for a camelCase column that had never been created — a schema that builds cleanly and whose
+first query fails.
+**Fix:** every column is named explicitly in `schema.ts` and the option is set nowhere, so
+there is one source of truth instead of two that must agree.
+

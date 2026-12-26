@@ -41,6 +41,16 @@ league page. Integration test proving a second signed-in user gets **404** (not 
 that league. `psql` output showing RLS enabled and zero policies on all three tables, plus
 a query from the anon key returning no rows.
 
+**Status:** code and tests complete; `pnpm verify` green at 213 tests, and `next build`
+reports `ƒ Proxy (Middleware)`. The RLS proof runs automatically against PGlite
+(`relrowsecurity` on all three tables, zero rows in `pg_policies`); the same check against
+the live project, the deployed sign-in, and the league-page screenshot are **outstanding**
+and need the env values and the Supabase Magic Link template set to `{{ .Token }}`.
+Scope note: `/leagues` (list + create form) is a third page, since a league cannot be
+created through the UI without a form. Season length and drop-lowest are **not** collected
+at league creation despite SPEC.md's flow step 3 — they live on `seasons`, which M4 creates;
+see DECISIONS.md.
+
 ---
 
 ## M2 — Scoring engine in `packages/core`
