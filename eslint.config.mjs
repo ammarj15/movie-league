@@ -67,6 +67,25 @@ const webApp = {
   },
 }
 
+/**
+ * TypeScript's `noUnusedParameters` exempts a leading underscore; ESLint's rule does
+ * not, unless told to. Without this the two tools disagree about the same line -- which
+ * surfaces on any handler whose signature is fixed by a framework and whose first
+ * argument we genuinely do not need.
+ */
+const underscoreMeansDeliberate = {
+  rules: {
+    '@typescript-eslint/no-unused-vars': [
+      'error',
+      {
+        argsIgnorePattern: '^_',
+        varsIgnorePattern: '^_',
+        caughtErrorsIgnorePattern: '^_',
+      },
+    ],
+  },
+}
+
 export default tseslint.config(
   {
     ignores: [
@@ -81,5 +100,6 @@ export default tseslint.config(
   ...tseslint.configs.recommended,
   webApp,
   coreIsPure,
+  underscoreMeansDeliberate,
   prettier,
 )

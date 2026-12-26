@@ -50,10 +50,19 @@ export function formatInviteCode(bytes: Uint8Array): string {
 
 export const leagueNameMaxLength = 60
 
+/**
+ * A display name is shorter than a league name because it sits in a roster row and a
+ * results table next to a score, where a long one wraps and breaks the column.
+ */
+export const displayNameMaxLength = 40
+
 /** Trim the ends and collapse internal whitespace runs -- including newlines -- to one space. */
 export function normaliseLeagueName(name: string): string {
   return name.trim().replace(/\s+/gu, ' ')
 }
+
+/** Same rule, named for its other use. Display names and league names normalise alike. */
+export const normaliseDisplayName = normaliseLeagueName
 
 /**
  * Normalise, then reject what is left if it is empty, too long, or carries control
@@ -61,18 +70,27 @@ export function normaliseLeagueName(name: string): string {
  * whitespace) and would let a league name push text around wherever it is rendered.
  */
 export function validateLeagueName(name: string): string {
+  return validateName(name, 'league name', leagueNameMaxLength)
+}
+
+/** The name a member is known by in a league. Same rules, a shorter limit. */
+export function validateDisplayName(name: string): string {
+  return validateName(name, 'display name', displayNameMaxLength)
+}
+
+function validateName(name: string, label: string, maxLength: number): string {
   const normalised = normaliseLeagueName(name)
 
-  if (normalised.length === 0) fail('league name cannot be empty')
-  if (normalised.length > leagueNameMaxLength) {
-    fail(`league name cannot exceed ${leagueNameMaxLength} characters`)
+  if (normalised.length === 0) fail(`${label} cannot be empty`)
+  if (normalised.length > maxLength) {
+    fail(`${label} cannot exceed ${maxLength} characters`)
   }
   // \p{Cc} is the Unicode control category. Tab, newline and carriage return are also
   // controls but can never survive normaliseLeagueName, which treats them as whitespace.
   // Bidi and other format characters (\p{Cf}) are deliberately NOT rejected: the same
   // class carries the zero-width joiner that ordinary emoji sequences need.
   if (/\p{Cc}/u.test(normalised)) {
-    fail('league name cannot contain control characters')
+    fail(`${label} cannot contain control characters`)
   }
 
   return normalised
