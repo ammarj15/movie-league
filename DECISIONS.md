@@ -111,10 +111,10 @@ winner, while consuming a month of the season.
 **Chosen:** Skipping a film costs you 2 points from your own film's score.
 **Why (corrected — the original reasoning was wrong, see "Things we got wrong"):** No penalty
 value eliminates the margin anomaly. Penalty 2 *minimises* it. With the floor at 0 and
-forfeiture cases excluded, penalty 1 fails **98.4%** (364,252 of 370,044) of 5-film decisions
+forfeiture cases excluded, penalty 1 fails **98.5%** (361,095 of 366,699) of 5-film decisions
 *taken by a voter who had already ranked exactly one film* — the realistic "only got through
-one of them" month at the maximum league size. Penalty 2 brings that to **4.0%** (14,937 of the
-same 370,044) and leaves no non-forfeiture case at all in 3- and 4-film rounds.
+one of them" month at the maximum league size. Penalty 2 brings that to **4.1%** (14,940 of the
+same 366,699) and leaves no non-forfeiture case at all in 3- and 4-film rounds.
 **Cost:** Someone who honestly only got through two of four films loses 4 points instead of 2.
 
 ### The margin anomaly is accepted, not fixed
@@ -124,13 +124,47 @@ ranking costs them nothing they haven't already lost.
 **Why it can't be fixed:** The floor causes it, and the floor exists so a participant can't
 finish below a no-show. Removing the penalty instead would make skipping free. Raising the
 penalty trades one failure mode for another rather than helping uniformly: going 1 → 2 cuts
-5-film violations (369,326 → 56,011) but multiplies 4-film ones (882 → 5,325), because a larger
+5-film violations (365,951 → 54,957) but multiplies 4-film ones (882 → 5,325), because a larger
 penalty pins more voters to the floor, and a voter at the floor has nothing left to lose.
-Penalty 3 is worse than 2 on both (measured at floor 1: 11,415 and 33,333).
+Penalty 3 is worse than 2 on both (measured at floor 1: 11,415 and 210,976).
 **Why it doesn't matter:** every surviving violation has the skipper scoring **0**. They
 cannot gain a point, only deny one, while losing ground to everyone else simultaneously. In a
 4-player, 6-round season, always skipping the leader's film wins **13.3%** against **29.4%**
 for honest ranking.
+
+### The property search states its PRNG and seed, and lives in two tiers
+**Chosen:** xoshiro128\*\* seeded through splitmix32, seed `0x5eed1eaf`, 2,000,000
+configurations for 5-film rounds, with each ballot drawn by **rejection sampling** rather than
+`% 65`. Exhaustive for 3- and 4-film rounds, where the whole space is 125 and 65,536.
+**Alternatives:** `Math.random()`; an LCG; sampling without replacement; no sampled tier at all.
+**Why:** SPEC.md demanded the sampled figures be regenerated "with a stated PRNG and seed" and
+then stated neither, so its 5-film numbers could not be reproduced at all — the whole point of
+the requirement was lost. `Math.random()` cannot be seeded in JavaScript and so can never be
+pinned. An LCG is what produced the wrong numbers last time. xoshiro128\*\* passes BigCrush,
+needs only 32-bit integer operations (so it is bit-exact in JavaScript, where a float-based
+generator is not), and runs 2,000,000 configurations inside `pnpm verify`. Rejection sampling
+matters because 2³² is not a multiple of 65: `% 65` would make the first 56 ballots very
+slightly likelier, which is the exact class of bias being corrected.
+**On the two tiers:** `pnpm verify` pins the *shipped* config — penalty 2, floor 0 — because
+that is the only one a regression can break. `pnpm figures` regenerates the full table across
+penalties 1–3 and floors 0–1, which justifies the choice rather than describing the system and
+costs ~60s. Neither tier samples more thinly than the other.
+**Cost:** `pnpm verify` goes from under a second to **~13s**, almost all of it the 2,000,000
+5-film configurations. Measured and accepted rather than traded away: shrinking the sample to
+keep the suite fast would make the figures in SPEC.md stop meaning anything.
+
+### An all-zero season still crowns everyone, and SPEC.md does not cover it
+**Chosen:** `seasonStandings` applies "champion is the highest season total" literally. If
+every member finishes a season on 0, they all tie at rank 1 and all share the title.
+**Alternatives:** no champion, mirroring the all-zero *round* rule; `abandoned` status.
+**Why:** SPEC.md states the no-winner rule for a round and says nothing about a season, and
+the season rule it does state carries no exception. Inventing one in `packages/core` would put
+behaviour in the code that the specification does not describe, which is the thing this repo
+is organised to prevent. The case needs a season in which *every* round was all-zero — six
+consecutive repetitions of worked example F.
+**Cost:** a technically absurd champion in a situation nobody will reach. Pinned by a test so
+it is a decision on the record rather than an accident, and flagged for the user: if the
+answer should be "no champion", SPEC.md needs the sentence first.
 
 ### 1-based scale kept (3,2,1 with skipped = 1)
 **Chosen:** First place scores E (films you could rank), down to 1; a skipped film gets 1.
@@ -175,9 +209,9 @@ drop applied that becomes **51–72%**.
 finishes with at least 1 point"); no floor at all, allowing negative scores.
 **Why:** The user's judgement was that if you scored poorly *and* skipped films, reaching 0 is
 a fair outcome. It also measurably improves the scoring system: with the floor at 1, penalty 2
-produced 1,620 margin anomalies in 4-film rounds and 5,962 in 5-film rounds — both figures
+produced 1,620 margin anomalies in 4-film rounds and 36,094 in 5-film rounds — both figures
 excluding forfeiture, the same population as the pair that follows; moving the floor
-to 0 takes those to **0 and 14,937**. Fewer players pinned at the floor means fewer players with
+to 0 takes those to **0 and 14,940**. Fewer players pinned at the floor means fewer players with
 nothing to lose.
 **Cost:** A member who participated can now tie a no-show at 0, and a round where everyone
 scores 0 has **no winner** at all. Both are accepted. Roughly 1 in 21 participating
@@ -328,7 +362,7 @@ other voter was fixed to a full ballot that happened to rank the focal player's 
 handing them a near-maximal score — exactly the condition under which the violation cannot
 occur. Varying all voters' ballots found violations at **every** penalty value, and showed
 penalty 3 is worse than penalty 2 rather than better — measured at floor 1, all cases, 1.7×
-worse in 4-film rounds (11,415 vs 6,633) and 2.6× worse in 5-film (33,333 vs 12,792).
+worse in 4-film rounds (11,415 vs 6,633) and 2.8× worse in 5-film (210,976 vs 75,813).
 **Found by:** the read-only doc audit, which checked the stated inequality by hand against a
 5-film round and found it failed at `K = 0`. The audit was right and the claim was wrong.
 **Fix:** restated the invariant in its true form ("ranking never lowers your own score", which
@@ -337,6 +371,20 @@ choice as "minimises" rather than "eliminates".
 **Lesson:** an exhaustive search is only exhaustive over the dimensions you actually vary.
 Fixing the other agents to a convenient configuration is the easiest way to prove something
 false.
+
+### Quoted floor-1 5-film figures from a different, smaller sample than the floor-0 ones
+**Wrong because:** regenerating the whole table at a uniform 2,000,000 configurations
+reproduced every *exhaustive* figure in this file exactly — 1,620, 5,013, 6,633 and 11,415 at
+floor 1, 882 and 5,325 at floor 0 — which proves the search definition was right. But the
+*sampled* 5-film floor-1 numbers all came out about 6× larger: 5,962 → **36,094**,
+12,792 → **75,813**, 33,333 → **210,976**. A consistent ~6× factor across three independent
+measurements is a sample-size difference, not a bug; the floor-1 work was done before the
+sample was standardised at 2,000,000, and the size was never written down.
+**What survives:** every conclusion. Moving the floor from 1 to 0 still collapses
+non-forfeiture violations (4-film 1,620 → 0, 5-film 36,094 → 14,940), and penalty 3 is still
+worse than penalty 2 at floor 1 on both sizes.
+**Lesson:** "seeded sample" is not a method. The sample *size* is as much a part of the
+measurement as the seed, and two numbers quoted in one sentence need to come from one run.
 
 ### Published an ordering-equivalence test that compared the wrong population
 **Wrong because:** the test ranked non-participants (fixed at 0) alongside participants

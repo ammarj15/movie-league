@@ -1,9 +1,9 @@
 /**
  * Every tunable value in the league lives here, never inline in the code.
  *
- * M0 defines only the league and season bounds, which M1 and M3 need. The scoring values
- * (points, skip penalty, floor) and the phase durations arrive at M2 and M4, written
- * tests-first against the worked examples in SPEC.md.
+ * M0 defined the league and season bounds. M2 adds the scoring values and the phase
+ * durations; M4 is what consumes the durations, but they are stated here now so that
+ * no later milestone has to reach for a literal.
  */
 
 /** A league is capped at 5 and needs 3 active members before a season can start. */
@@ -18,6 +18,39 @@ export const defaultSeasonRounds = 6
 /** A round needs this many submissions before it can leave `submitting`. */
 export const minSubmissionsPerRound = 3
 
+/**
+ * Scoring, from SPEC.md § Scoring. First place is worth E (the films a voter was eligible
+ * to rank), descending by one per place. `skippedFilmPoints` and `skipPenalty` move
+ * together -- changing either means re-running the property search over every voter's
+ * ballot, not just the focal voter's. See DECISIONS.md.
+ */
+export const skippedFilmPoints = 1
+export const skipPenalty = 2
+export const scoreFloor = 0
+
+/**
+ * Season scoring. Exactly one round is ever dropped, at any season length, so adding a
+ * round mid-season can never change how an earlier round was scored. That count is not a
+ * constant here on purpose -- SPEC.md fixes it at one, and a knob that must never move
+ * reads like a knob that may.
+ */
+export const minCountingRoundsForDropLowest = 3
+export const minCountingRoundsForChampion = 2
+
+/**
+ * Phase durations, from SPEC.md § Durations. Added in league-local calendar days and then
+ * converted to UTC, never as fixed hours -- that is what keeps a deadline at 20:00 local
+ * across a DST boundary. M4 owns the arithmetic; this is only the template.
+ */
+export const submittingDays = 3
+export const watchingDays = 21
+export const votingDays = 4
+export const deadlineHourLocal = 20
+
+/** A short round extends by this much, repeatedly, until the backstop caps it. */
+export const extensionIncrementDays = 3
+export const backstopDays = 30
+
 export const config = {
   minLeagueSize,
   maxLeagueSize,
@@ -25,6 +58,17 @@ export const config = {
   maxSeasonRounds,
   defaultSeasonRounds,
   minSubmissionsPerRound,
+  skippedFilmPoints,
+  skipPenalty,
+  scoreFloor,
+  minCountingRoundsForDropLowest,
+  minCountingRoundsForChampion,
+  submittingDays,
+  watchingDays,
+  votingDays,
+  deadlineHourLocal,
+  extensionIncrementDays,
+  backstopDays,
 } as const
 
 export type Config = typeof config

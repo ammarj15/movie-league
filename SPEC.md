@@ -5,8 +5,8 @@ prompt ("best heist movie"); everyone submits a film, the group watches them all
 them, and points go on a season leaderboard.
 
 This document is the source of truth for behaviour. Every table in
-[Worked examples](#worked-examples) is a test fixture in `packages/core`, machine-generated
-with a conservation check (points awarded must equal points received) — never hand-edited.
+[Worked examples](#worked-examples) is a test fixture in `packages/core`, and each one asserts
+a conservation check (points awarded must equal points received).
 
 ---
 
@@ -393,15 +393,21 @@ their ballot, whether skipping it beats appending it. One focal voter per config
 is why decision counts are slightly below configuration counts (a focal voter has on average
 64/65 unranked films at 5 films).
 
-**Reproducibility matters here.** The sampled figures must be regenerated with a stated PRNG
-and seed, and the regression test in `packages/core` pins that seed. An earlier version of this
-analysis used a naive LCG whose output was biased enough to produce ~1.8% more decisions than
-a uniform sample should (a 10σ deviation) — the conclusions were unaffected, but unreproducible
-numbers in a spec are a trap.
+**Reproducibility matters here.** The PRNG is **xoshiro128\*\*, seeded through splitmix32 with
+seed `0x5eed1eaf`**, drawing each voter's ballot by rejection sampling rather than modulo. The
+regression test in `packages/core` pins that generator, that seed and the 2,000,000-configuration
+sample, so every 5-film figure below **at the chosen penalty of 2** is reproducible with
+`pnpm verify`. The penalty-1 and penalty-3 rows describe settings the league does not ship, so
+they are pinned by `pnpm figures` instead, which regenerates and asserts the whole table. An earlier version of this analysis used a naive LCG
+whose output was biased enough to produce 3.3% more decisions than a uniform sample should —
+the conclusions were unaffected, but unreproducible numbers in a spec are a trap, and the
+figures below are **not** the ones that version produced.
 
 1. **A ranked film never receives less than a skipped one, from the same voter.** *Proved:* a
    skipped film receives 1, the minimum any film can receive; the lowest *ranked* position on
    that same ballot is worth `E − k + 1 ≥ 1`. Strictly more whenever the ballot is partial.
+   *(Checked over **every** ballot at E = 2, 3 and 4 rather than sampled — a voter's awards
+   depend only on their own ballot, so that settles it for every league size we allow.)*
    **Careful with the wording:** "skipped" means *not ranked, for any reason* — a film you
    watched but left off your ballot is a skip. And "a skipped film gets the same as last place"
    is **false** on a partial ballot: rank two of four and your lowest-ranked film gets 3 while
@@ -411,7 +417,7 @@ numbers in a spec are a trap.
    reduces `films_skipped` by exactly 1 and leaves `points_received` untouched, so the score
    moves by `+2` or is unchanged at the floor — never down. This is the property that makes
    skipping self-defeating. *(Regression check on the implementation, not the evidence:
-   2,032,315 decisions, 0 violations.)*
+   1,967,066 decisions, 0 violations.)*
 3. **Participating is never worse than not submitting.** *Proved:* a member who ranked at least
    one film scores `max(0, …) ≥ 0`, and a no-show scores exactly 0. They can tie at 0 — that is
    the accepted cost of skipping heavily, not a bug.
@@ -426,19 +432,27 @@ already lost. No skip-penalty value removes it:
 
 | Violations, all cases (floor 0) | 3-film | 4-film | 5-film |
 |---|---|---|---|
-| penalty 1 | 0 | 882 | 369,326 |
-| **penalty 2 (chosen)** | 12 | 5,325 | **56,011** |
+| penalty 1 | 0 | 882 | 365,951 |
+| **penalty 2 (chosen)** | 12 | 5,325 | **54,957** |
+| penalty 3 | 24 | 10,725 | 162,681 |
 
-Most of those are a voter who ranked **nothing at all** and scores 0 either way — they cannot
-gain a point, only deny one. At penalty 2 that accounts for *all* 12 of the 3-film cases, *all*
-5,325 of the 4-film cases, and 41,074 of the 56,011 5-film cases (73%). Excluding forfeiture,
+**At penalty 2**, most of those are a voter who ranked **nothing at all** and scores 0 either
+way — they cannot gain a point, only deny one. It accounts for *all* 12 of the 3-film cases,
+*all* 5,325 of the 4-film cases, and 40,017 of the 54,957 5-film cases (73%). That proportion
+is a property of penalty 2, not of the table: it is 1.3% at penalty 1 and 57% at penalty 3. Excluding forfeiture,
 the only surviving cases are in 5-film rounds, where the voter had already ranked exactly one
 film:
 
 | Voter had ranked exactly one film | 3-film | 4-film | 5-film |
 |---|---|---|---|
-| penalty 1 | 0 | 0 | **364,252 of 370,044 — 98.4%** |
-| **penalty 2 (chosen)** | **0** | **0** | **14,937 of 370,044 — 4.0%** |
+| penalty 1 | 0 | 0 | **361,095 of 366,699 — 98.5%** |
+| **penalty 2 (chosen)** | **0** | **0** | **14,940 of 366,699 — 4.1%** |
+
+At floor 0 there is no third category at **any** penalty: every violation at every round size
+is either forfeiture or a voter who had ranked exactly one film. What penalty 3 adds is
+non-forfeiture violations in *4-film* rounds (1,428 of 10,725), which neither penalty 1 nor
+penalty 2 produces. The only measured case of a violation by a voter who had ranked two or
+more films is penalty 3 at floor **1** — a combination the league ships neither half of.
 
 Penalty 1 fails almost every 5-film case where a voter ranked exactly one film — the realistic
 "only got through one of them" month, at the maximum league size. Penalty 2 leaves no
@@ -547,8 +561,9 @@ despite ranking nothing themselves, still award 1 point to each *other's* film a
 A's. `round_results` stores those totals; both score 0 for having ranked nothing.
 
 Conservation check: awarded = A's 2+1, B's 1+1, C's 1+1 = **7**; received = 2+3+2 = **7**.
-Every worked example here is machine-generated and the generator throws if the two sides
-disagree.
+Each example above states only what a member *received*; the ballots that produce it are
+reconstructed in `packages/core/src/scoring.test.ts`, and every example asserts its own
+conservation total, so a table and its fixture cannot drift apart silently.
 
 ---
 
