@@ -1,3 +1,13 @@
 packages:
   - 'apps/*'
   - 'packages/*'
+
+# drizzle-kit and vitest both ship esbuild, whose postinstall unpacks the platform binary.
+# pnpm blocks dependency build scripts unless they are approved, and an unapproved one
+# fails `pnpm install` outright rather than prompting, so CI cannot install at all.
+#
+# The setting is `allowBuilds`, a map. pnpm 11 removed the `onlyBuiltDependencies` list and
+# reads it SILENTLY as nothing -- no warning, the install just keeps failing with
+# ERR_PNPM_IGNORED_BUILDS naming the very package you thought you had approved.
+allowBuilds:
+  esbuild: true
