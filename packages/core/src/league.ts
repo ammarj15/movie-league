@@ -4,6 +4,8 @@
  * -- no clock, no randomness, no I/O. The caller supplies the random bytes.
  */
 
+import { minLeagueSize } from './config'
+
 export class LeagueError extends Error {
   override readonly name = 'LeagueError'
 }
@@ -81,8 +83,12 @@ export function validateDisplayName(name: string): string {
 function validateName(name: string, label: string, maxLength: number): string {
   const normalised = normaliseLeagueName(name)
 
-  if (normalised.length === 0) fail(`${label} cannot be empty`)
-  if (normalised.length > maxLength) {
+  // Code points, not UTF-16 units: an emoji is one character to the person typing it,
+  // and counting units would also let a truncation split a surrogate pair.
+  const length = [...normalised].length
+
+  if (length === 0) fail(`${label} cannot be empty`)
+  if (length > maxLength) {
     fail(`${label} cannot exceed ${maxLength} characters`)
   }
   // \p{Cc} is the Unicode control category. Tab, newline and carriage return are also
@@ -116,4 +122,36 @@ export function isValidTimeZone(timeZone: string): boolean {
 export function validateTimeZone(timeZone: string): string {
   if (!isValidTimeZone(timeZone)) fail(`unknown time zone: ${timeZone}`)
   return timeZone
+}
+
+/**
+ * A display name for someone who has not chosen one yet, derived from their email.
+ *
+ * **Must never throw.** It runs inside sign-in, and a 400 here would lock out a member
+ * over a legal but awkward email address -- a quoted local part can be 64 characters and
+ * can legally contain control characters. So this sanitises rather than validates, and
+ * `validateDisplayName(fallbackDisplayName(x))` holds for every input.
+ */
+export function fallbackDisplayName(email: string): string {
+  const local = email.split('@')[0] ?? ''
+  const cleaned = normaliseDisplayName(local.replace(/\p{Cc}/gu, ''))
+  const truncated = [...cleaned].slice(0, displayNameMaxLength).join('')
+
+  return truncated.length > 0 ? truncated : 'Member'
+}
+
+/**
+ * How many more members a league needs before a season can start.
+ *
+ * SPEC.md § "Starting a season requires 3 members": a round needs 3 submissions, so a
+ * 2-person league could never run one. Lives here rather than in the page that happens to
+ * display it, because `POST /api/leagues/:id/seasons` has to enforce the same number at
+ * M4 and must not re-derive it.
+ */
+export function membersNeededToStartSeason(activeMembers: number): number {
+  return Math.max(0, minLeagueSize - activeMembers)
+}
+
+export function canStartSeason(activeMembers: number): boolean {
+  return membersNeededToStartSeason(activeMembers) === 0
 }

@@ -8,12 +8,15 @@
     "./testing": "./src/testing/index.ts"
   },
   "scripts": {
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "db:generate": "drizzle-kit generate",
+    "db:migrate": "tsx src/migrate.ts"
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.6.4",
     "@types/node": "^22.20.8",
     "drizzle-kit": "^0.31.11",
+    "tsx": "^4.23.16",
     "typescript": "6.0.3",
     "vitest": "^5.1.2"
   },

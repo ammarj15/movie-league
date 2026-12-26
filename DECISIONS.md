@@ -380,8 +380,13 @@ API exists so a mobile client has the same capabilities, not so the web app has 
 HTTP round trip to its own server to read a list. Fetching ourselves would also mean an
 absolute URL and manual cookie forwarding on every page, which is two more things to get
 wrong than the rule is worth.
-**Cost:** Two call paths to the same data. Mitigated by both going through the same query
-functions, and by the 404 rule living inside `getLeagueForMember` rather than in either caller.
+**Cost:** Two call paths to the same data. Mitigated today by both going through the same
+query functions and by the 404 rule living inside `getLeagueForMember` rather than in either
+caller — but this has a sharp edge at **M6**. `serialiseLeague` is where "a column must not
+be returned until the round finalises" is enforced, and the pages do not pass through it, so
+a redaction added there would silently not apply to a server-rendered page. **M6 must put
+submitter redaction in the query layer, not the serialiser** — or render pages from the
+serialised shape. Noted here because the choice is cheap now and expensive to retrofit.
 
 ### The invite alphabet is 32 characters, not 36 or 31
 **Chosen:** `A-Z0-9` minus `O`, `I`, `0` and `1` — exactly 32 — folded from one random byte
@@ -402,6 +407,40 @@ leagues.
 every response the moment it exists, and the test that would have caught it is the one nobody
 wrote. Naming fields makes the default "not returned".
 **Cost:** A line per column, and a new field is invisible until it is added here.
+
+
+### League creation collects a name and a time zone, not season settings
+**Chosen:** `POST /api/leagues` takes `name` and `timeZone`. Season length and drop-lowest
+are collected by `POST /api/leagues/:id/seasons` at M4.
+**Why:** SPEC.md's "Create a league" flow puts them at step 3, but SPEC.md's data model puts
+`planned_rounds` and `drop_lowest` on **`seasons`**, and a league has no season row at all
+until one is started. The two halves of the spec disagree; the data model wins, because the
+flow's placement would mean either a second home for the same two values or a seasons row
+that exists before a season does. A league also survives many seasons, each of which may
+choose differently — SPEC.md § Season lifecycle says what locks at round 1 is the roster and
+drop-lowest *for that season*.
+**Cost:** The create screen is thinner than the flow describes, and the commissioner meets
+those two settings later than SPEC.md implies.
+**Also deferred from that flow:** step 4 (a prompt for round 1) needs `rounds`, so it is M4;
+step 5's invite **link** is M3's, which owns joining — M1 renders the bare code.
+
+### `leagues.commissioner_id` is not constrained to match a `league_members` row
+**Chosen:** Two places record who the commissioner is, kept in step by `createLeague`'s
+single transaction.
+**Why:** The roles answer different questions — `commissioner_id` is the league's owner,
+`league_members.role` is how a member appears on a roster — and SPEC.md § Data model states
+both columns without a constraint tying them.
+**Cost:** `POST /api/leagues/:id/transfer` (M3) has to update both, and nothing would catch
+it updating one. **M3 owes this a test**, since M1 cannot produce the mismatch and therefore
+cannot test against it.
+
+### `GET /api/leagues/:id` is knowingly partial until M4
+**Chosen:** Return league detail only, and say so in the route.
+**Why:** SPEC.md § API outline specifies "league detail + current round + standings", and
+neither of the last two can exist before `seasons` and `rounds` do. The alternative — a
+second endpoint for rounds later — would leave two routes where SPEC describes one.
+**Cost:** A documented divergence from the API outline for three milestones. Mitigated by
+stating it at the route, so M4 finds it rather than rediscovering it.
 
 
 ---

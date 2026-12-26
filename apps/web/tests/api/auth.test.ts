@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { asUser, jsonRequest, read, state } from '../support/state'
 import { createTestDb, type TestDb } from '@movie-league/db/testing'
 import { getProfile, profiles } from '@movie-league/db'
-import { displayNameMaxLength } from '@movie-league/core'
+import { displayNameMaxLength, validateDisplayName } from '@movie-league/core'
 
 import { POST as sendCode } from '@/app/api/auth/code/route'
 import { POST as verifyCode } from '@/app/api/auth/verify/route'
@@ -64,6 +64,22 @@ describe('POST /api/auth/verify', () => {
     expect(await getProfile(harness.db, ada)).toMatchObject({ id: ada })
   })
 
+  it('sanitises the fallback name rather than storing the raw local part', async () => {
+    // Nothing server-side forces the name step to be completed, so whatever lands here
+    // is what the whole league sees on the roster. A quoted local part can be 64
+    // characters and can legally carry control characters.
+    state.auth.verifyOtp = {
+      data: { user: { id: ada, email: `${'x'.repeat(64)}@example.com` }, session: {} },
+      error: null,
+    }
+
+    await verifyCode(jsonRequest({ email: `${'x'.repeat(64)}@example.com`, token: '123456' }))
+
+    const profile = await getProfile(harness.db, ada)
+    expect([...(profile?.displayName ?? '')].length).toBeLessThanOrEqual(displayNameMaxLength)
+    expect(() => validateDisplayName(profile?.displayName ?? '')).not.toThrow()
+  })
+
   it('tells the caller the profile still needs a display name', async () => {
     const response = await read(
       await verifyCode(jsonRequest({ email: 'ada@example.com', token: '123456' })),
@@ -80,6 +96,18 @@ describe('POST /api/auth/verify', () => {
     )
 
     expect(await getProfile(harness.db, ada)).toMatchObject({ displayName: 'Ada Lovelace' })
+    expect(response.body).toMatchObject({ needsDisplayName: false })
+  })
+
+  it('stops asking for a name once one exists, even if it equals the fallback', async () => {
+    // The bug a string comparison would have: ada@example.com choosing "ada" would be
+    // sent back to the name step on every sign-in for the rest of the season.
+    await harness.db.insert(profiles).values({ id: ada, displayName: 'ada' })
+
+    const response = await read(
+      await verifyCode(jsonRequest({ email: 'ada@example.com', token: '123456' })),
+    )
+
     expect(response.body).toMatchObject({ needsDisplayName: false })
   })
 

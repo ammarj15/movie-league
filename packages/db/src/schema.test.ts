@@ -53,6 +53,41 @@ describe('row level security', () => {
     expect(rows[0]?.count).toBe(0)
   })
 
+  it('returns no rows to a role that does not bypass it, even one granted SELECT', async () => {
+    // The catalog assertions above prove the configuration; this proves the behaviour,
+    // which is the thing SPEC.md § Visibility rule 6 actually claims. Note the explicit
+    // GRANT: a role with SELECT on every table still reads nothing, because RLS is on
+    // and there are no policies. Without this test the suite stays green if a later
+    // migration hands the anon role a grant -- the catalog would look unchanged.
+    await harness.db.insert(profiles).values({ id: id(1), displayName: 'Ada' })
+    await harness.db.insert(leagues).values({
+      name: 'Thursday Film Club',
+      commissionerId: id(1),
+      timeZone: 'Europe/London',
+      inviteCode: 'ABC234',
+    })
+
+    await harness.client.exec(`
+      CREATE ROLE anon NOLOGIN;
+      GRANT USAGE ON SCHEMA public TO anon;
+      GRANT SELECT ON ALL TABLES IN SCHEMA public TO anon;
+    `)
+
+    await harness.client.exec('SET ROLE anon')
+    try {
+      for (const table of tables) {
+        const { rows } = await harness.client.query(`SELECT * FROM ${table}`)
+        expect(rows, `${table} must be unreadable by anon`).toEqual([])
+      }
+    } finally {
+      await harness.client.exec('RESET ROLE')
+    }
+
+    // ...and the rows really were there, so the emptiness above is RLS and not an
+    // empty database.
+    expect(await harness.db.select().from(leagues)).toHaveLength(1)
+  })
+
   it('leaves no table in the schema without RLS', async () => {
     // Catches a table added by a later milestone that forgets .enableRLS(), which is
     // the realistic way this protection gets lost.

@@ -19,11 +19,14 @@ export {
   backstopDays,
 } from './config'
 export {
+  canStartSeason,
+  displayNameMaxLength,
+  fallbackDisplayName,
   formatInviteCode,
   inviteCodeAlphabet,
   inviteCodeBytesNeeded,
   inviteCodeLength,
-  displayNameMaxLength,
+  membersNeededToStartSeason,
   isValidTimeZone,
   leagueNameMaxLength,
   normaliseDisplayName,

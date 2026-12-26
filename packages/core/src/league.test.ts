@@ -1,12 +1,17 @@
 import { describe, expect, it } from 'vitest'
 import {
+  canStartSeason,
+  displayNameMaxLength,
+  fallbackDisplayName,
   formatInviteCode,
   inviteCodeAlphabet,
   inviteCodeBytesNeeded,
   inviteCodeLength,
   isValidTimeZone,
   leagueNameMaxLength,
+  membersNeededToStartSeason,
   normaliseLeagueName,
+  validateDisplayName,
   validateLeagueName,
   LeagueError,
 } from './league'
@@ -136,5 +141,60 @@ describe('time zones', () => {
     expect(isValidTimeZone('+01:00')).toBe(false)
     expect(isValidTimeZone('Etc/GMT+1')).toBe(false)
     expect(isValidTimeZone('GMT')).toBe(false)
+  })
+})
+
+describe('fallback display names', () => {
+  it('uses the local part of the email', () => {
+    expect(fallbackDisplayName('ada@example.com')).toBe('ada')
+  })
+
+  it('never produces something validateDisplayName would reject', () => {
+    // This runs inside sign-in. If it could produce an invalid name, a legal but awkward
+    // address would lock its owner out of the app entirely -- a quoted local part can be
+    // 64 characters long and can legally carry control characters.
+    const awkward = [
+      `${'x'.repeat(64)}@example.com`,
+      'ada lovelace@example.com',
+      '  spaced   out  @example.com',
+      'ada\u0007lovelace@example.com',
+      '@example.com',
+      '',
+      ' @example.com',
+      `${'\u{1F469}\u200D\u{1F4BB}'.repeat(30)}@example.com`,
+    ]
+
+    for (const email of awkward) {
+      expect(() => validateDisplayName(fallbackDisplayName(email))).not.toThrow()
+    }
+  })
+
+  it('falls back to a word when the local part sanitises to nothing', () => {
+    expect(fallbackDisplayName('@example.com')).toBe('Member')
+    expect(fallbackDisplayName(' @example.com')).toBe('Member')
+  })
+
+  it('truncates a long local part rather than rejecting it', () => {
+    const name = fallbackDisplayName(`${'x'.repeat(64)}@example.com`)
+    expect([...name]).toHaveLength(displayNameMaxLength)
+  })
+
+  it('strips control characters rather than passing them on', () => {
+    expect(fallbackDisplayName('ada\u0000lovelace@example.com')).toBe('adalovelace')
+  })
+})
+
+describe('starting a season', () => {
+  it('needs the league minimum, counting only active members', () => {
+    expect(membersNeededToStartSeason(0)).toBe(3)
+    expect(membersNeededToStartSeason(1)).toBe(2)
+    expect(membersNeededToStartSeason(3)).toBe(0)
+    expect(membersNeededToStartSeason(5)).toBe(0)
+  })
+
+  it('agrees with canStartSeason', () => {
+    for (let members = 0; members <= 6; members += 1) {
+      expect(canStartSeason(members)).toBe(membersNeededToStartSeason(members) === 0)
+    }
   })
 })

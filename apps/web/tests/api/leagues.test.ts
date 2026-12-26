@@ -1,7 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { asUser, getRequest, jsonRequest, params, read, state } from '../support/state'
 import { createTestDb, type TestDb } from '@movie-league/db/testing'
-import { createLeague, leagueMembers, profiles } from '@movie-league/db'
+import { createLeague, leagueMembers, leagues, profiles } from '@movie-league/db'
 
 // The routes under test. The seams they import are mocked in tests/support/setup.ts.
 import { GET as listLeagues, POST as createLeagueRoute } from '@/app/api/leagues/route'
@@ -25,6 +25,7 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
+  vi.restoreAllMocks()
   await harness.close()
 })
 
@@ -118,6 +119,38 @@ describe('POST /api/leagues', () => {
     })
 
     expect((await read(await createLeagueRoute(request))).status).toBe(400)
+  })
+
+  it('retries past an invite-code collision instead of answering 500', async () => {
+    await seedLeague() // holds ABC234
+    const taken = Uint8Array.from([0, 1, 2, 24, 25, 26]) // -> ABC234, the seeded code
+    const free = Uint8Array.from([3, 4, 5, 6, 7, 8]) // -> DEFGHJ
+
+    const bytes = vi
+      .spyOn(globalThis.crypto, 'getRandomValues')
+      .mockImplementationOnce(() => taken as never)
+      .mockImplementationOnce(() => free as never)
+
+    const response = await read(
+      await createLeagueRoute(jsonRequest({ name: 'Second', timeZone: 'UTC' })),
+    )
+
+    expect(response.status).toBe(201)
+    expect((response.body as { league: { inviteCode: string } }).league.inviteCode).toBe('DEFGHJ')
+    expect(bytes).toHaveBeenCalledTimes(2)
+  })
+
+  it('answers 503, not 500, if it cannot find a free code at all', async () => {
+    await seedLeague()
+    const taken = Uint8Array.from([0, 1, 2, 24, 25, 26]) // -> ABC234, always
+    vi.spyOn(globalThis.crypto, 'getRandomValues').mockImplementation(() => taken as never)
+
+    const response = await read(
+      await createLeagueRoute(jsonRequest({ name: 'Second', timeZone: 'UTC' })),
+    )
+
+    expect(response.status).toBe(503)
+    expect(await harness.db.select().from(leagues)).toHaveLength(1)
   })
 
   it('rejects a signed-out caller with 401', async () => {

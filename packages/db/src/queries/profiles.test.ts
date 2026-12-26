@@ -16,9 +16,10 @@ afterEach(async () => {
 })
 
 describe('ensureProfile', () => {
-  it('creates the profile on first sign-in', async () => {
-    const profile = await ensureProfile(harness.db, ada, 'Ada')
+  it('creates the profile on first sign-in, and says so', async () => {
+    const { profile, created } = await ensureProfile(harness.db, ada, 'Ada')
 
+    expect(created).toBe(true)
     expect(profile).toMatchObject({ id: ada, displayName: 'Ada' })
     expect(await getProfile(harness.db, ada)).toMatchObject({ displayName: 'Ada' })
   })
@@ -31,14 +32,23 @@ describe('ensureProfile', () => {
 
     const second = await ensureProfile(harness.db, ada, 'ada@example.com')
 
-    expect(second.displayName).toBe('Ada Lovelace')
+    expect(second.created).toBe(false)
+    expect(second.profile.displayName).toBe('Ada Lovelace')
+  })
+
+  it('reports created=false even when the stored name equals the fallback', async () => {
+    // The case that string comparison gets wrong: someone whose chosen name happens to
+    // be their email local part must not be asked to choose again on every sign-in.
+    await ensureProfile(harness.db, ada, 'ada')
+
+    expect((await ensureProfile(harness.db, ada, 'ada')).created).toBe(false)
   })
 
   it('is safe to call repeatedly', async () => {
     const first = await ensureProfile(harness.db, ada, 'Ada')
     const second = await ensureProfile(harness.db, ada, 'Ada')
 
-    expect(second.createdAt).toEqual(first.createdAt)
+    expect(second.profile.createdAt).toEqual(first.profile.createdAt)
   })
 })
 

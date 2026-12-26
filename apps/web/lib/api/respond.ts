@@ -35,6 +35,10 @@ export const notFound = (): Response => json({ error: 'not_found' }, 404)
 export const badRequest = (message: string): Response =>
   json({ error: 'invalid_request', message }, 400)
 
+/** The request was fine; we could not serve it. Retrying later is the right response. */
+export const serviceUnavailable = (message: string): Response =>
+  json({ error: 'unavailable', message }, 503)
+
 /**
  * Parse a JSON body, or answer 400.
  *

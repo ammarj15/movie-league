@@ -22,4 +22,5 @@ export {
   type LeagueSummary,
   type NewLeague,
 } from './queries/leagues'
-export { ensureProfile, getProfile, setDisplayName } from './queries/profiles'
+export { ensureProfile, getProfile, setDisplayName, type EnsuredProfile } from './queries/profiles'
+export { isConstraintViolation, inviteCodeUniqueConstraint } from './errors'

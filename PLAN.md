@@ -46,10 +46,13 @@ reports `ƒ Proxy (Middleware)`. The RLS proof runs automatically against PGlite
 (`relrowsecurity` on all three tables, zero rows in `pg_policies`); the same check against
 the live project, the deployed sign-in, and the league-page screenshot are **outstanding**
 and need the env values and the Supabase Magic Link template set to `{{ .Token }}`.
-Scope note: `/leagues` (list + create form) is a third page, since a league cannot be
-created through the UI without a form. Season length and drop-lowest are **not** collected
-at league creation despite SPEC.md's flow step 3 — they live on `seasons`, which M4 creates;
-see DECISIONS.md.
+Scope notes. `/leagues` (list + create form) is a third page, since a league cannot be
+created through the UI without a form. Three steps of SPEC.md's "Create a league" flow are
+deliberately not in M1, each recorded in DECISIONS.md: season length and drop-lowest
+(step 3) live on `seasons`, which M4 creates; the round-1 prompt (step 4) needs `rounds`,
+also M4; the invite **link** (step 5) belongs to M3, which owns joining — M1 renders the
+bare code. `GET /api/leagues/:id` likewise returns detail only, not "detail + current round
++ standings", for the same reason.
 
 ---
 

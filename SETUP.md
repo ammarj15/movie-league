@@ -100,6 +100,16 @@ dashboard still shows first. It is **IPv6-only** without the paid IPv4 add-on, s
 from a home machine and fails from Vercel and GitHub Actions. Both pooler hostnames are IPv4
 on every plan. Note the pooler username is `postgres.<project-ref>`, not `postgres`.
 
+5. **Create the tables.** From the repo root, with `apps/web/.env.local` filled in:
+
+```
+pnpm db:migrate
+```
+
+It prints `Migrations applied.` The SQL it runs is `packages/db/migrations/`, generated
+from `packages/db/src/schema.ts` by `pnpm db:generate` — never hand-edited. If the variable
+is missing the command says which one by name rather than failing on a connection.
+
 **Two things to know about the free plan:**
 
 - The project **pauses after 7 days of inactivity.** A monthly-cadence app can easily go

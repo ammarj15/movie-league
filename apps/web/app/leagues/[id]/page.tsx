@@ -1,7 +1,7 @@
 import Link from 'next/link'
 import { notFound, redirect } from 'next/navigation'
 import { getLeagueForMember } from '@movie-league/db'
-import { minLeagueSize } from '@movie-league/core'
+import { membersNeededToStartSeason } from '@movie-league/core'
 import { getSessionUserId } from '@/lib/auth'
 import { getDb } from '@/lib/db'
 
@@ -16,7 +16,7 @@ export default async function LeaguePage({ params }: { params: Promise<{ id: str
   // rendered "you are not a member of Thursday Film Club" would confirm it exists.
   if (!league) notFound()
 
-  const needed = Math.max(0, minLeagueSize - league.memberCount)
+  const needed = membersNeededToStartSeason(league.memberCount)
 
   return (
     <main className="mx-auto flex min-h-dvh w-full max-w-md flex-col gap-8 px-5 py-10">
