@@ -1,0 +1,54 @@
+import Link from 'next/link'
+import { redirect } from 'next/navigation'
+import { listLeaguesForUser } from '@movie-league/db'
+import { getSessionUserId } from '@/lib/auth'
+import { getDb } from '@/lib/db'
+import { CreateLeagueForm } from './create-league-form'
+
+/**
+ * Reads through the same query layer the API route uses, rather than fetching our own
+ * HTTP endpoint with the cookie forwarded. The architecture rule is that league logic
+ * lives in packages/core and packages/db and never in a component or a handler -- which
+ * this obeys: the page renders rows, it does not decide anything. The API exists so a
+ * mobile client has the same capabilities, not so the web app has to make a round trip
+ * to its own server to read a list.
+ */
+export default async function LeaguesPage() {
+  const userId = await getSessionUserId()
+  if (!userId) redirect('/sign-in')
+
+  const leagues = await listLeaguesForUser(getDb(), userId)
+
+  return (
+    <main className="mx-auto flex min-h-dvh w-full max-w-md flex-col gap-8 px-5 py-10">
+      <h1 className="text-2xl font-semibold tracking-tight">Your leagues</h1>
+
+      {leagues.length === 0 ? (
+        <p className="text-sm opacity-70">
+          You are not in a league yet. Create one, then invite three to four friends.
+        </p>
+      ) : (
+        <ul className="flex flex-col gap-2">
+          {leagues.map((league) => (
+            <li key={league.id}>
+              <Link
+                href={`/leagues/${league.id}`}
+                className="border-ink/15 flex min-h-12 items-center justify-between gap-3 rounded-lg border px-4 py-3"
+              >
+                <span className="font-medium">{league.name}</span>
+                <span className="text-sm whitespace-nowrap opacity-60 tabular-nums">
+                  {league.memberCount} of {league.maxMembers}
+                </span>
+              </Link>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      <section className="flex flex-col gap-3">
+        <h2 className="text-base font-medium">Start a new league</h2>
+        <CreateLeagueForm />
+      </section>
+    </main>
+  )
+}
