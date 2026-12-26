@@ -37,7 +37,10 @@ if (!url) {
   process.exit(1)
 }
 
-const client = postgres(url, { max: 1 })
+// The migrator creates its own bookkeeping schema and table with IF NOT EXISTS, so
+// every run after the first emits "already exists, skipping" NOTICEs. The driver prints
+// them as objects that look exactly like errors next to a successful run.
+const client = postgres(url, { max: 1, onnotice: () => {} })
 
 try {
   await migrate(drizzle({ client }), { migrationsFolder })

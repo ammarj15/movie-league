@@ -443,6 +443,25 @@ second endpoint for rounds later — would leave two routes where SPEC describes
 stating it at the route, so M4 finds it rather than rediscovering it.
 
 
+### Supabase's default client grants are revoked, not left to RLS alone
+**Chosen:** A migration that revokes every privilege `anon` and `authenticated` hold on
+`public`, and the default privileges that would re-grant them to every future table.
+**Alternatives:** Rely on RLS-with-no-policies, which already blocks them.
+**Why:** Found while capturing M1's live RLS proof. A fresh Supabase project grants both
+client roles SELECT, INSERT, UPDATE, DELETE **and TRUNCATE** on every table in `public`,
+so RLS was the single control standing between a published anon key and the data. One
+future table that ships without `.enableRLS()` would not merely be world-readable through
+PostgREST — it would be world-truncatable. Revoking makes the two protections independent:
+a table would have to lose RLS *and* be re-granted. Nothing we run needs the grants, since
+all access is server-side as the table owner and the browser never talks to PostgREST.
+**Measured:** before, the anon key got `200 []` — empty because RLS filtered every row.
+After, it gets `401` with `42501 permission denied`. The second is the better failure: it
+stops at the privilege layer, before RLS is consulted at all.
+**Cost:** A hand-written migration that `drizzle-kit generate` cannot reproduce, because it
+models tables and not privileges. Said so in the migration itself, so a future schema
+regeneration does not quietly drop it.
+
+
 ---
 
 ## Things we got wrong
