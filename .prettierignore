@@ -6,3 +6,6 @@ pnpm-lock.yaml
 
 # hand-formatted, deliberately
 *.md
+
+# drizzle-kit output: generated from src/schema.ts, never hand-edited
+packages/db/migrations/

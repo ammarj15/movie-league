@@ -1,3 +1,26 @@
-// Drizzle tables and queries land here at M1 (profiles, leagues, league_members).
-// Kept deliberately empty so M0 proves the toolchain and nothing else.
-export {}
+export { createDb, type Db, type DbHandle } from './client'
+export {
+  leagueMembers,
+  leagues,
+  memberRole,
+  memberStatus,
+  profiles,
+  schema,
+  type LeagueMemberRow,
+  type LeagueRow,
+  type MemberRole,
+  type MemberStatus,
+  type ProfileRow,
+} from './schema'
+export {
+  createLeague,
+  findLeagueByInviteCode,
+  getLeagueForMember,
+  listLeaguesForUser,
+  type LeagueDetail,
+  type LeagueMemberSummary,
+  type LeagueSummary,
+  type NewLeague,
+} from './queries/leagues'
+export { ensureProfile, getProfile, setDisplayName, type EnsuredProfile } from './queries/profiles'
+export { isConstraintViolation, inviteCodeUniqueConstraint } from './errors'

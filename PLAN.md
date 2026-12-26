@@ -41,6 +41,23 @@ league page. Integration test proving a second signed-in user gets **404** (not 
 that league. `psql` output showing RLS enabled and zero policies on all three tables, plus
 a query from the anon key returning no rows.
 
+**Status:** code and tests complete; `pnpm verify` green at 226 tests, and `next build`
+reports `ƒ Proxy (Middleware)`. Migrations applied to the live project. RLS proven twice:
+automatically against PGlite (`relrowsecurity` on all three tables, zero rows in
+`pg_policies`, and a granted role still reading nothing), and against the live project,
+where the publishable key now returns `401 permission denied` rather than an empty array —
+see DECISIONS.md on revoking Supabase's default client grants. A server-side round trip
+(create profile, create league, read it back as commissioner) ran against the real
+database. **Outstanding:** deployed sign-in and the league-page screenshot on the Vercel
+URL.
+Scope notes. `/leagues` (list + create form) is a third page, since a league cannot be
+created through the UI without a form. Three steps of SPEC.md's "Create a league" flow are
+deliberately not in M1, each recorded in DECISIONS.md: season length and drop-lowest
+(step 3) live on `seasons`, which M4 creates; the round-1 prompt (step 4) needs `rounds`,
+also M4; the invite **link** (step 5) belongs to M3, which owns joining — M1 renders the
+bare code. `GET /api/leagues/:id` likewise returns detail only, not "detail + current round
++ standings", for the same reason.
+
 ---
 
 ## M2 — Scoring engine in `packages/core`

@@ -1,0 +1,173 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { asUser, jsonRequest, read, state } from '../support/state'
+import { createTestDb, type TestDb } from '@movie-league/db/testing'
+import { getProfile, profiles } from '@movie-league/db'
+import { displayNameMaxLength, validateDisplayName } from '@movie-league/core'
+
+import { POST as sendCode } from '@/app/api/auth/code/route'
+import { POST as verifyCode } from '@/app/api/auth/verify/route'
+import { PATCH as updateMe } from '@/app/api/me/route'
+
+let harness: TestDb
+
+const ada = '00000000-0000-4000-8000-000000000001'
+
+beforeEach(async () => {
+  harness = await createTestDb()
+  state.db = harness.db
+  state.auth.signInWithOtp = { data: {}, error: null }
+  state.auth.verifyOtp = {
+    data: { user: { id: ada, email: 'ada@example.com' } },
+    error: null,
+  }
+  asUser(null)
+})
+
+afterEach(async () => {
+  await harness.close()
+})
+
+describe('POST /api/auth/code', () => {
+  it('accepts an email address', async () => {
+    const response = await read(await sendCode(jsonRequest({ email: 'ada@example.com' })))
+
+    expect(response.status).toBe(200)
+  })
+
+  it.each(['', '   ', 'not-an-email', 'ada@', '@example.com'])(
+    'rejects %j with 400',
+    async (email) => {
+      expect((await read(await sendCode(jsonRequest({ email })))).status).toBe(400)
+    },
+  )
+
+  it('answers the same way whether or not the address has an account', async () => {
+    // Differing responses would turn sign-in into a membership oracle for any email
+    // address someone cares to try.
+    const known = await read(await sendCode(jsonRequest({ email: 'ada@example.com' })))
+
+    state.auth.signInWithOtp = { data: {}, error: { message: 'User not found' } }
+    const unknown = await read(await sendCode(jsonRequest({ email: 'nobody@example.com' })))
+
+    expect(unknown.status).toBe(known.status)
+    expect(unknown.raw).toBe(known.raw)
+  })
+})
+
+describe('POST /api/auth/verify', () => {
+  it('creates the profile on a first successful sign-in', async () => {
+    const response = await read(
+      await verifyCode(jsonRequest({ email: 'ada@example.com', token: '123456' })),
+    )
+
+    expect(response.status).toBe(200)
+    expect(await getProfile(harness.db, ada)).toMatchObject({ id: ada })
+  })
+
+  it('sanitises the fallback name rather than storing the raw local part', async () => {
+    // Nothing server-side forces the name step to be completed, so whatever lands here
+    // is what the whole league sees on the roster. A quoted local part can be 64
+    // characters and can legally carry control characters.
+    state.auth.verifyOtp = {
+      data: { user: { id: ada, email: `${'x'.repeat(64)}@example.com` }, session: {} },
+      error: null,
+    }
+
+    await verifyCode(jsonRequest({ email: `${'x'.repeat(64)}@example.com`, token: '123456' }))
+
+    const profile = await getProfile(harness.db, ada)
+    expect([...(profile?.displayName ?? '')].length).toBeLessThanOrEqual(displayNameMaxLength)
+    expect(() => validateDisplayName(profile?.displayName ?? '')).not.toThrow()
+  })
+
+  it('tells the caller the profile still needs a display name', async () => {
+    const response = await read(
+      await verifyCode(jsonRequest({ email: 'ada@example.com', token: '123456' })),
+    )
+
+    expect(response.body).toMatchObject({ needsDisplayName: true })
+  })
+
+  it('does not overwrite a display name the member already chose', async () => {
+    await harness.db.insert(profiles).values({ id: ada, displayName: 'Ada Lovelace' })
+
+    const response = await read(
+      await verifyCode(jsonRequest({ email: 'ada@example.com', token: '123456' })),
+    )
+
+    expect(await getProfile(harness.db, ada)).toMatchObject({ displayName: 'Ada Lovelace' })
+    expect(response.body).toMatchObject({ needsDisplayName: false })
+  })
+
+  it('stops asking for a name once one exists, even if it equals the fallback', async () => {
+    // The bug a string comparison would have: ada@example.com choosing "ada" would be
+    // sent back to the name step on every sign-in for the rest of the season.
+    await harness.db.insert(profiles).values({ id: ada, displayName: 'ada' })
+
+    const response = await read(
+      await verifyCode(jsonRequest({ email: 'ada@example.com', token: '123456' })),
+    )
+
+    expect(response.body).toMatchObject({ needsDisplayName: false })
+  })
+
+  it('rejects a wrong code with 401 and writes no profile', async () => {
+    state.auth.verifyOtp = { data: { user: null }, error: { message: 'Token has expired' } }
+
+    const response = await read(
+      await verifyCode(jsonRequest({ email: 'ada@example.com', token: '000000' })),
+    )
+
+    expect(response.status).toBe(401)
+    expect(await harness.db.select().from(profiles)).toHaveLength(0)
+  })
+
+  it.each([
+    ['a missing token', { email: 'ada@example.com' }],
+    ['a short token', { email: 'ada@example.com', token: '123' }],
+    ['a non-numeric token', { email: 'ada@example.com', token: 'abcdef' }],
+    ['a missing email', { token: '123456' }],
+  ])('rejects %s with 400', async (_label, body) => {
+    expect((await read(await verifyCode(jsonRequest(body)))).status).toBe(400)
+  })
+})
+
+describe('PATCH /api/me', () => {
+  beforeEach(async () => {
+    await harness.db.insert(profiles).values({ id: ada, displayName: 'ada' })
+    asUser(ada)
+  })
+
+  it('sets the display name', async () => {
+    const response = await read(
+      await updateMe(jsonRequest({ displayName: 'Ada Lovelace' }, 'PATCH')),
+    )
+
+    expect(response.status).toBe(200)
+    expect(await getProfile(harness.db, ada)).toMatchObject({ displayName: 'Ada Lovelace' })
+  })
+
+  it('trims and collapses whitespace', async () => {
+    await updateMe(jsonRequest({ displayName: '  Ada   Lovelace  ' }, 'PATCH'))
+
+    expect(await getProfile(harness.db, ada)).toMatchObject({ displayName: 'Ada Lovelace' })
+  })
+
+  it.each([
+    ['an empty name', { displayName: '   ' }],
+    ['a missing name', {}],
+    ['an over-long name', { displayName: 'x'.repeat(displayNameMaxLength + 1) }],
+    ['a name with control characters', { displayName: 'Ada\u0007Lovelace' }],
+  ])('rejects %s with 400', async (_label, body) => {
+    expect((await read(await updateMe(jsonRequest(body, 'PATCH')))).status).toBe(400)
+    expect(await getProfile(harness.db, ada)).toMatchObject({ displayName: 'ada' })
+  })
+
+  it('rejects a signed-out caller with 401', async () => {
+    asUser(null)
+
+    expect(
+      (await read(await updateMe(jsonRequest({ displayName: 'Nobody' }, 'PATCH')))).status,
+    ).toBe(401)
+  })
+})

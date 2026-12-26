@@ -64,28 +64,60 @@ Database, auth, and the scheduler.
    - Pick the region closest to you.
    - **Save the database password it generates** — it's shown once and you need it for
      migrations. Put it straight into your password manager.
-3. From **Project Settings → API**, copy into `apps/web/.env.local`:
+3. From **Project Settings → API Keys**, copy into `apps/web/.env.local`:
 
 ```
 NEXT_PUBLIC_SUPABASE_URL=
-NEXT_PUBLIC_SUPABASE_ANON_KEY=
-SUPABASE_SERVICE_ROLE_KEY=
+NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=
+SUPABASE_SECRET_KEY=
 ```
 
-4. From **Project Settings → Database → Connection string → URI**, copy the string, replace
-   `[YOUR-PASSWORD]` with the password from step 2, and add:
+**The key names changed.** Supabase is retiring `anon` and `service_role` in favour of
+`sb_publishable_…` and `sb_secret_…`. Most tutorials still say
+`NEXT_PUBLIC_SUPABASE_ANON_KEY` and `SUPABASE_SERVICE_ROLE_KEY`; the dashboard now issues the
+new pair. The variable names above are ours, so pick either key style the project offers and
+put it in the matching variable — publishable keys are browser-safe, secret keys are not.
+
+`SUPABASE_SECRET_KEY` is **not needed until a milestone actually uses the Supabase admin
+API.** M1 doesn't: data access goes through Drizzle over Postgres, and the Supabase client is
+used only for auth with the publishable key. Leave it empty if you don't have it yet.
+
+4. From **Project Settings → Database → Connection string**, take **two** different strings.
+   Replace `[YOUR-PASSWORD]` with the password from step 2 in each:
 
 ```
 DATABASE_URL=
+MIGRATION_DATABASE_URL=
 ```
+
+| Variable | Which string | Why |
+|---|---|---|
+| `DATABASE_URL` | **Transaction pooler**, `aws-N-<region>.pooler.supabase.com:6543` | What the app uses at runtime. Vercel is serverless, so connections are many and short-lived, which is exactly what transaction mode is for. The code sets `prepare: false` because transaction mode does not support prepared statements. |
+| `MIGRATION_DATABASE_URL` | **Session pooler**, `aws-N-<region>.pooler.supabase.com:5432` | `drizzle-kit` needs a real session, which transaction mode can't give it. |
+
+**Do not use the direct connection** (`db.<project-ref>.supabase.co:5432`), which the
+dashboard still shows first. It is **IPv6-only** without the paid IPv4 add-on, so it works
+from a home machine and fails from Vercel and GitHub Actions. Both pooler hostnames are IPv4
+on every plan. Note the pooler username is `postgres.<project-ref>`, not `postgres`.
+
+5. **Create the tables.** From the repo root, with `apps/web/.env.local` filled in:
+
+```
+pnpm db:migrate
+```
+
+It prints `Migrations applied.` The SQL it runs is `packages/db/migrations/`, generated
+from `packages/db/src/schema.ts` by `pnpm db:generate` — never hand-edited. If the variable
+is missing the command says which one by name rather than failing on a connection.
 
 **Two things to know about the free plan:**
 
 - The project **pauses after 7 days of inactivity.** A monthly-cadence app can easily go
   that quiet. The M9 scheduler tick runs every 5 minutes and keeps it awake — until M9 ships,
   just open the dashboard occasionally.
-- `SUPABASE_SERVICE_ROLE_KEY` **bypasses all row-level security.** It must never appear in a
-  `NEXT_PUBLIC_` variable, in client code, or in anything sent to the browser.
+- `SUPABASE_SECRET_KEY` **bypasses all row-level security**, and so does the `postgres` role
+  in both connection strings. Neither may ever appear in a `NEXT_PUBLIC_` variable, in client
+  code, or in anything sent to the browser.
 
 ---
 
@@ -173,9 +205,10 @@ CRON_SECRET=
 Generate `CRON_SECRET` with `openssl rand -hex 32`. It's the bearer token protecting
 `/api/internal/tick`.
 
-4. Under **Settings → Environment Variables**, add all nine variables from
-   `apps/web/.env.local` — with one change: set `NEXT_PUBLIC_SITE_URL` to
-   `https://yourdomain.com` rather than the localhost value. Everything else is identical.
+4. Under **Settings → Environment Variables**, add all ten variables from
+   `apps/web/.env.local` — with one change: set `NEXT_PUBLIC_SITE_URL` to your deployment URL
+   (`https://<project>.vercel.app` until you have a domain) rather than the localhost value.
+   Everything else is identical.
 
 5. Under **Settings → Domains**, add your domain and follow the DNS instructions.
 
@@ -198,13 +231,15 @@ This also generates enough database activity to stop the free project pausing.
 
 ## Final checklist
 
-`apps/web/.env.local` should contain exactly these nine variables:
+`apps/web/.env.local` should contain exactly these ten variables — the same list as the
+committed `apps/web/.env.example`:
 
 ```
 NEXT_PUBLIC_SUPABASE_URL=
-NEXT_PUBLIC_SUPABASE_ANON_KEY=
-SUPABASE_SERVICE_ROLE_KEY=
+NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=
+SUPABASE_SECRET_KEY=
 DATABASE_URL=
+MIGRATION_DATABASE_URL=
 TMDB_READ_ACCESS_TOKEN=
 RESEND_API_KEY=
 EMAIL_FROM=
@@ -213,7 +248,12 @@ CRON_SECRET=
 ```
 
 Only the three `NEXT_PUBLIC_` ones are safe to expose to a browser. If you ever find one of
-the other six in client code, treat it as a leaked credential and rotate it.
+the other seven in client code, treat it as a leaked credential and rotate it.
+
+**M1 needs only four of them**: `NEXT_PUBLIC_SUPABASE_URL`,
+`NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`, `DATABASE_URL`, `MIGRATION_DATABASE_URL`, plus
+`NEXT_PUBLIC_SITE_URL` for the deployed build. The rest arrive with the milestones that use
+them.
 
 Run `git check-ignore -v apps/web/.env.local` and confirm it reports a match before your
 first commit.

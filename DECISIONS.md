@@ -336,6 +336,132 @@ access is service-role — so the automated assertion is a catalog query (`relro
 M1 already requires.
 **Cost:** Two Supabase projects, which is exactly the free plan's limit of 2 active.
 
+### Drizzle over Postgres for data; Supabase only for auth
+**Chosen:** All reads and writes go through Drizzle on a direct Postgres connection. The
+Supabase client is used for sign-in codes and the session cookie, and nothing else.
+**Alternatives:** `supabase-js` with the service-role key for data too.
+**Why:** The access model is already "RLS on, zero policies, everything server-side", so
+PostgREST adds a second query language, a second authorisation story and a second place for
+a policy to appear, in exchange for nothing we need. It also means `SUPABASE_SECRET_KEY` is
+not read anywhere in M1 — the key that bypasses all RLS is simply not in play — and the
+queries under test on PGlite are the same queries that run in production.
+**Cost:** No realtime subscriptions without adding the client back. Nothing in SPEC.md wants
+them.
+
+### Two connection strings: transaction pooler at runtime, session pooler for migrations
+**Chosen:** `DATABASE_URL` on `…pooler.supabase.com:6543` with `prepare: false` and `max: 1`;
+`MIGRATION_DATABASE_URL` on `…pooler.supabase.com:5432` for drizzle-kit.
+**Alternatives:** One URL for both; the direct `db.<ref>.supabase.co:5432` connection.
+**Why:** Vercel is serverless, so connections are many, short-lived and concurrent — which is
+what transaction mode exists for. Transaction mode does not support prepared statements, so
+`prepare: false` is required, not cautious; leaving it on fails under concurrency rather than
+on the first query, which reads as a flake. drizzle-kit needs a real session and cannot run
+there. The direct connection, which the dashboard offers first, is **IPv6-only** without the
+paid add-on: it works from a laptop and fails from Vercel and GitHub Actions.
+**Cost:** Two variables to keep in step, and a password rotation changes both.
+
+### Profiles are created by our API, not by a trigger on `auth.users`
+**Chosen:** `POST /api/auth/verify` creates the profile row after a successful code exchange.
+**Alternatives:** The usual Supabase pattern — a Postgres trigger on `auth.users` inserting
+into `public.profiles`.
+**Why:** SPEC.md's sign-in flow says first sign-in creates a profile **with a display name**,
+and the display name is the member's to choose. A trigger would have to invent one in SQL,
+and the choice of fallback is product behaviour. Keeping it in the API also keeps `auth` a
+schema we read and never write, which is what lets Drizzle own the whole migration story.
+**Cost:** A user could exist in `auth.users` with no profile if the verify route failed
+between the two. Harmless: the next sign-in creates it, because `ensureProfile` is idempotent.
+
+### Pages read through the query layer; writes go through the API
+**Chosen:** Server Components call `packages/db` directly. Mutations go over `/api/*`.
+**Alternatives:** Pages `fetch()` our own API with the session cookie forwarded.
+**Why:** CLAUDE.md's rule is that league logic lives in `core` and `db` and never in a
+component or a route handler — which this obeys: a page renders rows and decides nothing. The
+API exists so a mobile client has the same capabilities, not so the web app has to make an
+HTTP round trip to its own server to read a list. Fetching ourselves would also mean an
+absolute URL and manual cookie forwarding on every page, which is two more things to get
+wrong than the rule is worth.
+**Cost:** Two call paths to the same data. Mitigated today by both going through the same
+query functions and by the 404 rule living inside `getLeagueForMember` rather than in either
+caller — but this has a sharp edge at **M6**. `serialiseLeague` is where "a column must not
+be returned until the round finalises" is enforced, and the pages do not pass through it, so
+a redaction added there would silently not apply to a server-rendered page. **M6 must put
+submitter redaction in the query layer, not the serialiser** — or render pages from the
+serialised shape. Noted here because the choice is cheap now and expensive to retrofit.
+
+### The invite alphabet is 32 characters, not 36 or 31
+**Chosen:** `A-Z0-9` minus `O`, `I`, `0` and `1` — exactly 32 — folded from one random byte
+per character.
+**Alternatives:** All 36; 31 after also dropping `L`.
+**Why:** 256 is a whole number of 32s, so every character is reachable from exactly 8 byte
+values and the mapping is unbiased. At 31 or 36 the early characters are measurably more
+likely — the same modulo-bias mistake the first version of the M2 property search made, and a
+cheap one to avoid by choosing the alphabet size rather than by resampling. With `0` and `1`
+gone, `L` is no longer confusable and stays.
+**Cost:** 32^6 ≈ 1.07 billion codes instead of 36^6 ≈ 2.2 billion. Irrelevant at a few dozen
+leagues.
+
+### Serialising responses field by field
+**Chosen:** Every API response names its fields explicitly; no `...row`.
+**Why:** SPEC.md § Visibility has columns that must not be returned until a round finalises —
+`submissions.user_id` above all. With a spread, a column added by a later milestone appears in
+every response the moment it exists, and the test that would have caught it is the one nobody
+wrote. Naming fields makes the default "not returned".
+**Cost:** A line per column, and a new field is invisible until it is added here.
+
+
+### League creation collects a name and a time zone, not season settings
+**Chosen:** `POST /api/leagues` takes `name` and `timeZone`. Season length and drop-lowest
+are collected by `POST /api/leagues/:id/seasons` at M4.
+**Why:** SPEC.md's "Create a league" flow puts them at step 3, but SPEC.md's data model puts
+`planned_rounds` and `drop_lowest` on **`seasons`**, and a league has no season row at all
+until one is started. The two halves of the spec disagree; the data model wins, because the
+flow's placement would mean either a second home for the same two values or a seasons row
+that exists before a season does. A league also survives many seasons, each of which may
+choose differently — SPEC.md § Season lifecycle says what locks at round 1 is the roster and
+drop-lowest *for that season*.
+**Cost:** The create screen is thinner than the flow describes, and the commissioner meets
+those two settings later than SPEC.md implies.
+**Also deferred from that flow:** step 4 (a prompt for round 1) needs `rounds`, so it is M4;
+step 5's invite **link** is M3's, which owns joining — M1 renders the bare code.
+
+### `leagues.commissioner_id` is not constrained to match a `league_members` row
+**Chosen:** Two places record who the commissioner is, kept in step by `createLeague`'s
+single transaction.
+**Why:** The roles answer different questions — `commissioner_id` is the league's owner,
+`league_members.role` is how a member appears on a roster — and SPEC.md § Data model states
+both columns without a constraint tying them.
+**Cost:** `POST /api/leagues/:id/transfer` (M3) has to update both, and nothing would catch
+it updating one. **M3 owes this a test**, since M1 cannot produce the mismatch and therefore
+cannot test against it.
+
+### `GET /api/leagues/:id` is knowingly partial until M4
+**Chosen:** Return league detail only, and say so in the route.
+**Why:** SPEC.md § API outline specifies "league detail + current round + standings", and
+neither of the last two can exist before `seasons` and `rounds` do. The alternative — a
+second endpoint for rounds later — would leave two routes where SPEC describes one.
+**Cost:** A documented divergence from the API outline for three milestones. Mitigated by
+stating it at the route, so M4 finds it rather than rediscovering it.
+
+
+### Supabase's default client grants are revoked, not left to RLS alone
+**Chosen:** A migration that revokes every privilege `anon` and `authenticated` hold on
+`public`, and the default privileges that would re-grant them to every future table.
+**Alternatives:** Rely on RLS-with-no-policies, which already blocks them.
+**Why:** Found while capturing M1's live RLS proof. A fresh Supabase project grants both
+client roles SELECT, INSERT, UPDATE, DELETE **and TRUNCATE** on every table in `public`,
+so RLS was the single control standing between a published anon key and the data. One
+future table that ships without `.enableRLS()` would not merely be world-readable through
+PostgREST — it would be world-truncatable. Revoking makes the two protections independent:
+a table would have to lose RLS *and* be re-granted. Nothing we run needs the grants, since
+all access is server-side as the table owner and the browser never talks to PostgREST.
+**Measured:** before, the anon key got `200 []` — empty because RLS filtered every row.
+After, it gets `401` with `42501 permission denied`. The second is the better failure: it
+stops at the privilege layer, before RLS is consulted at all.
+**Cost:** A hand-written migration that `drizzle-kit generate` cannot reproduce, because it
+models tables and not privileges. Said so in the migration itself, so a future schema
+regeneration does not quietly drop it.
+
+
 ---
 
 ## Things we got wrong
@@ -393,3 +519,28 @@ point scales as "genuinely different systems" when they are identical.
 **Fix:** restricted the comparison to players with a film in the round. Result went from
 41,939 apparent differences to **0**.
 **Lesson:** when a result contradicts a proof, suspect the test before discarding the proof.
+
+### Trusted `onlyBuiltDependencies` to approve a build script under pnpm 12
+**Wrong because:** pnpm 11 removed that setting and reads it as **nothing, with no warning**.
+`pnpm config list` even echoes it back, so it looks configured. Every install kept failing
+with `ERR_PNPM_IGNORED_BUILDS` naming the exact package that had supposedly been approved —
+including `pnpm install --force`, which looks like it should re-evaluate and does not.
+**Fix:** `allowBuilds: { esbuild: true }`, a map rather than a list, in `pnpm-workspace.yaml`.
+
+### Asserted on Drizzle's error message instead of its cause
+**Wrong because:** Drizzle wraps a driver error as `Failed query: <the entire statement>` and
+puts the real one on `cause`. `rejects.toThrow(/invite_code/)` therefore matched the column
+name **inside the quoted SQL**, so the test passed whether the unique constraint fired or the
+insert succeeded and something unrelated threw afterwards. One constraint test in
+`packages/db` was green for exactly that reason before it was noticed.
+**Fix:** `testing/rejection.ts` returns the cause and only the cause, so the statement text
+can never satisfy an assertion.
+
+### Set a `casing` convention in drizzle-kit but not in `drizzle()`
+**Wrong because:** the option has to be given in both places. With it only in
+`drizzle.config.ts`, the generated DDL was correct snake_case and every runtime query asked
+for a camelCase column that had never been created — a schema that builds cleanly and whose
+first query fails.
+**Fix:** every column is named explicitly in `schema.ts` and the option is set nowhere, so
+there is one source of truth instead of two that must agree.
+
