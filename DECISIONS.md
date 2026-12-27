@@ -50,6 +50,96 @@ power is needed for real-life scheduling, and good faith can be assumed.
 **Cost:** Accepted and documented rather than defended against. If a league ever abuses it,
 the fix is to lock season length at round 1.
 
+### Only the commissioner ends a membership
+**Chosen:** The commissioner may kick any other member. Ordinary members have **no** way to
+leave of their own accord. The commissioner may leave, but only by naming a successor first.
+**Alternatives:** SPEC.md as originally written — a `DELETE /members/me` any member could
+call, alongside commissioner removal.
+**Why:** The user's call, and it suits the shape of the thing. A 3–5 person league is a group
+chat with scoring; somebody quietly deleting themselves at 2am is a social event, not a
+settings change, and the person who should action it is the one who organised the league.
+It also removes a whole class of state: with one actor able to shrink the roster, "who can
+make this league drop below 3 members" has a one-word answer.
+**Cost:** A member who wants out of a league whose commissioner has gone quiet is stuck until
+the commissioner returns. Acceptable at this size — they can simply not submit, which the
+scoring already handles — but it would not be at ten times the scale.
+
+### A commissioner leaving must name their successor
+**Chosen:** `DELETE /api/leagues/:id/members/me` requires a `successorId` whenever anyone else
+remains, and the UI prompts for one. A commissioner alone in their league takes it with them
+and the league is deleted.
+**Alternatives:** SPEC.md's original rule — ownership auto-transfers to the earliest-joined
+remaining member. Or a nomination the successor has to accept.
+**Why:** Automatic transfer hands a job to someone who never agreed to it, and picks them by
+an implementation detail (`joined_at`) that no member can see. Requiring a choice makes the
+hand-over a deliberate act by the only person who knows who should take it on. Acceptance
+flows were considered and rejected: they need a pending state, an expiry, and a rule for a
+nominee who never answers — a lot of machinery for five people who are already talking to
+each other.
+**Consequence worth stating:** `canCommissionerLeave` can never return a state where members
+remain and nobody owns the league, and there is a test asserting exactly that rather than
+leaving it implied by the branches.
+**Cost:** A commissioner can nominate someone who does not want the role. In a group this
+size that is a conversation, not a bug.
+
+### Departure is not permanent
+**Chosen:** A departed member who is given a current invite code rejoins like anyone else,
+subject to the cap and the roster lock. Their row is reactivated, with `role` reset to
+`member` and `joined_at` reset to the moment they returned.
+**Alternatives:** SPEC.md as originally written — "cannot appear in any future season", i.e.
+being kicked is a permanent ban from that league.
+**Why:** The user's call, and the gate is already in the right place: you need a *current*
+code, which the commissioner controls and can rotate, and a free seat. A permanent ban adds
+nothing on top of those two and turns a misclick on Remove into something only a database
+edit can undo.
+**Why the two resets:** `role` because a returning member must not be handed back a
+commissioner role they held before they left. `joined_at` because it orders the roster, and
+someone who left months ago should not reappear at the top of it — nothing historical is
+attributed by it, since `round_results` is keyed on `user_id`.
+**Cost:** SPEC.md's data model had to be amended rather than implemented. The row is reused
+rather than replaced, so there is exactly one membership row per (league, person) ever, and
+"when did they join" means "when did they most recently join".
+
+### Capacity is a database trigger, not a check in the route
+**Chosen:** Migration 0002 adds an `AFTER INSERT OR UPDATE OF status` trigger that takes
+`FOR UPDATE` on the league row and rejects a roster above `max_members`.
+**Alternatives:** Count members in the join route and refuse. A CHECK constraint.
+**Why:** The route version is a time-of-check-to-time-of-use race: two people redeeming the
+last seat both read "4 of 5" and both insert. The count and the write have to be one
+serialised operation, which means a lock, which means the database. A CHECK cannot express
+it — a CHECK sees one row, and capacity is a property of the set.
+**Why AFTER, and why `UPDATE OF status`:** AFTER means the row being judged is already in the
+count, so the condition reads "more than max_members active members exist" with no
+off-by-one. `UPDATE OF status` matters as much as INSERT, because a returning member is
+reactivated with an UPDATE — a trigger on INSERT alone could be walked around by anyone who
+had once left, which is the case the test pins.
+**Measured:** proven on PGlite and again against the live Supabase project, where a sixth
+member got `league_members_capacity: league fab432e1… is full at 5 of 5 members`.
+**Cost:** A second hand-written migration drizzle-kit cannot regenerate, same caveat as 0001.
+The route still checks the count first, so the usual refusal is a clean 409 rather than a
+caught constraint violation — but it catches the violation too, and answers identically.
+
+### A member who is not the commissioner gets 403, not 404
+**Chosen:** Non-members get 404 everywhere, as SPEC rule 1 requires. A member who is not the
+commissioner gets 403 for a commissioner-only action.
+**Alternatives:** 404 for both, on the grounds that it leaks strictly less.
+**Why:** SPEC rule 1 exists to stop a league's *existence* being confirmed to outsiders. A
+member is not an outsider — they are looking at the roster as the response is written. A 404
+there would be a fiction that protects nothing and makes the UI unable to tell "you may not"
+from "it is gone".
+**Cost:** Two refusal shapes to keep straight. Mitigated by `resolveRoster`, which resolves
+membership once and hands every route the same answer, so the 404 case cannot be forgotten.
+
+### A wrong-shaped invite code gets 404, not 400
+**Chosen:** `POST /api/leagues/join` answers 404 both for a code that fails validation and
+for a well-formed code no league holds. `/join/<code>` renders the same page for both.
+**Why:** The pair is an oracle. Answering 400 for `ABC!34` and 404 for `ABC234` tells someone
+working through guesses which of them were worth making, which is most of the value of
+guessing at a 32^6 space.
+**Cost:** Someone who genuinely fat-fingers a code is told "that invite did not work" rather
+than "codes are six characters". The entry form mitigates it by disabling Continue until the
+normalised code is the right length, so the common mistake is caught before it is sent.
+
 ### Roster locks at round 1
 **Chosen:** No joins, no leaves, no removals mid-season.
 **Alternatives:** Mid-season joins with zeroes behind them; joins that play but sit outside
@@ -433,6 +523,14 @@ both columns without a constraint tying them.
 **Cost:** `POST /api/leagues/:id/transfer` (M3) has to update both, and nothing would catch
 it updating one. **M3 owes this a test**, since M1 cannot produce the mismatch and therefore
 cannot test against it.
+**Paid, M3.** `transferCommissioner` moves both inside one transaction, and both updates
+check they matched a row so a successor who is not a member rolls the whole thing back. The
+test asserts `leagueColumn === roleHolders[0]` with exactly one role holder — a version
+updating only one of the two fails it. Confirmed against the live project after a hand-over
+through the UI: both records named Alan Turing.
+**Still unconstrained.** The invariant is upheld by one function, not by the schema. If a
+later milestone grows a second way to change ownership, it has to go through
+`transferCommissioner` or re-derive this.
 
 ### `GET /api/leagues/:id` is knowingly partial until M4
 **Chosen:** Return league detail only, and say so in the route.
@@ -464,7 +562,41 @@ regeneration does not quietly drop it.
 
 ---
 
+### Any member can hand out the invite code
+**Chosen:** `GET /api/leagues/:id` returns `inviteCode` to every active member (M1), and
+M3's invite panel puts a Copy button next to it for all of them. Only the commissioner can
+*rotate* it, and only they can kick.
+**Alternatives:** Show the code to the commissioner alone, so admission and removal are both
+theirs.
+**Why:** Admission is already bounded by the two things that matter — the cap of 5, and the
+roster lock at round 1. The worst a member can do is fill a seat the commissioner would have
+filled, in a group of people who all know each other, and the commissioner can rotate the
+code and kick the arrival. Making invitation exclusive would mean the commissioner has to be
+present for every join, which is the friction the invite link exists to remove.
+**Worth stating plainly** because it is a real asymmetry with "only the commissioner ends a
+membership": getting *in* is anyone's to offer, getting *out* is the commissioner's alone.
+That is deliberate, and it is the shape most group chats already have.
+**Cost:** A member who forwards a link to the wrong person can seat them. Recoverable — the
+commissioner kicks and rotates — but recovery is manual.
+
 ## Things we got wrong
+
+### Treated an applied migration as editable
+**What happened:** M3 edited `0002_league_capacity.sql` after it had been applied to the live
+project — a clearer exception message — on the assumption that drizzle would notice the file
+had changed and re-run it. It does not. `drizzle-orm/pg-core/dialect.js` decides what to
+apply with `Number(lastDbMigration.created_at) < migration.folderMillis`: it compares the
+journal's `when` against the newest applied `created_at`, and **stores a hash it never
+compares**. The edit was a no-op on the live project and would have taken effect only on a
+fresh database.
+**How it was caught:** by re-running `pnpm db:migrate` and then asking the live database what
+the trigger actually said. It still printed the old message — the file and the deployed
+function had silently diverged, which is worse than the cosmetic wording the edit was fixing.
+**Fixed by:** reverting the file to exactly what was applied and marking it DO NOT EDIT, with
+the reason stated in the file rather than only here.
+**The rule:** an applied migration is immutable. Changes go in a new migration, including
+changes that look purely cosmetic — a `CREATE OR REPLACE FUNCTION` body is not cosmetic, it
+is the thing running in production.
 
 ### Claimed skipping was strictly dominated by ranking last
 **Wrong because:** that only holds for a *full* ballot. On a partial ballot, "last place" is

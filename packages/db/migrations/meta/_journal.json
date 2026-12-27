@@ -15,6 +15,13 @@
       "when": 1798322265277,
       "tag": "0001_revoke_client_grants",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1798322265278,
+      "tag": "0002_league_capacity",
+      "breakpoints": true
     }
   ]
 }

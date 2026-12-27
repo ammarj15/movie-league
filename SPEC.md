@@ -345,8 +345,12 @@ bug, and it is why 4–5 members is the better experience.
 ### Roster is locked
 
 No joins, no leaves, no removals once round 1 opens. In a league of 4 or more, a member who
-goes quiet simply scores 0s and stays on the roster. Removal and leaving are available
-**before round 1 and between seasons** — never while a season is running.
+goes quiet simply scores 0s and stays on the roster.
+
+**Only the commissioner ends a membership.** They may kick any other member, and they may
+leave themselves — but only by naming a successor first. There is no self-leave for an
+ordinary member: the way out of a league is being kicked. Both powers are available
+**before round 1 and between seasons**, never while a season is running.
 
 ---
 
@@ -587,11 +591,18 @@ league_members      league_id, user_id, role ('commissioner'|'member'),
                     joined_at, departed_at, status ('active'|'departed')
                     PK (league_id, user_id)
                     -- A departed member keeps their row so past-season standings stay
-                    -- intact and attributable. They do NOT count toward max_members,
-                    -- do not count toward the 3-member precondition for starting a
-                    -- season, and cannot appear in any future season. Because the
-                    -- roster is locked during a season, status only ever changes
-                    -- before round 1 or between seasons.
+                    -- intact and attributable. They do NOT count toward max_members
+                    -- or toward the 3-member precondition for starting a season.
+                    -- Departure is NOT permanent: a departed member who is given a
+                    -- current invite code rejoins like anyone else, subject to the
+                    -- cap and the roster lock, and their row is reactivated rather
+                    -- than duplicated (the primary key is (league_id, user_id)).
+                    -- Reactivation resets `role` to 'member' and `joined_at` to the
+                    -- moment they returned -- nothing historical is attributed by
+                    -- either column, and a member who left months ago should not
+                    -- reappear at the top of the roster. Because the roster is
+                    -- locked during a season, status only ever changes before
+                    -- round 1 or between seasons.
 
 seasons             id, league_id, number, planned_rounds, drop_lowest (bool),
                     status ('complete'|'abandoned'|null), settings_locked_at,
@@ -727,11 +738,14 @@ GET    /api/leagues/:id               league detail + current round + standings
 PATCH  /api/leagues/:id               commissioner: name, time zone
 POST   /api/leagues/:id/invite        commissioner: rotate invite code
 POST   /api/leagues/join              redeem an invite code
-DELETE /api/leagues/:id/members/:uid  commissioner: remove a member
+DELETE /api/leagues/:id/members/:uid  commissioner: kick a member
                                       (before round 1 or between seasons)
-DELETE /api/leagues/:id/members/me    leave a league
-                                      (before round 1 or between seasons)
-POST   /api/leagues/:id/transfer      commissioner: hand over the role
+DELETE /api/leagues/:id/members/me    COMMISSIONER ONLY: hand over and leave.
+                                      Body {successorId} is required whenever anyone
+                                      else remains; a sole member leaving deletes the
+                                      league. An ordinary member gets 403 -- they
+                                      cannot leave, only be kicked.
+POST   /api/leagues/:id/transfer      commissioner: hand over the role and stay
                                       (before round 1 or between seasons)
 
 POST   /api/leagues/:id/seasons       commissioner: configure and start a season.
@@ -839,8 +853,12 @@ row: a round extending again, the daily nudge for a missing prompt, and — easy
 | Round extends, eating the watch window | Can't happen: watching and voting deadlines are derived from the effective submission close, so the whole chain shifts together. |
 | Extension crosses a DST boundary | Deadline stays at 20:00 league-local; durations are added in local calendar days, not fixed hours. |
 | Season ends in a points tie | Round wins → highest single round → shared title. |
-| Commissioner leaves before round 1 or between seasons | Ownership auto-transfers to the earliest-joined remaining member. If they were the only member, the league is deleted. |
+| Commissioner leaves before round 1 or between seasons | They must name a successor; the UI prompts for one and the API rejects the request without one, so a league can never be left ownerless. If they were the only member, the league is deleted. |
 | Commissioner wants to hand over deliberately | `POST /api/leagues/:id/transfer`, same windows as leaving. Never mid-season. |
+| An ordinary member wants to leave | Not supported. Ask the commissioner to remove them. |
+| A member shares the invite code themselves | Allowed — every member can see and copy it. Only the commissioner can rotate it or kick the arrival. See DECISIONS.md. |
+| A kicked member is given the invite code again | They rejoin, if there is room and no season is running. Their row is reactivated as an ordinary member. |
+| Someone joins the last seat twice over | The second is rejected. Capacity is a database trigger that locks the league row, so two simultaneous redemptions cannot both succeed. |
 | Someone tries to join a full league | Rejected with a clear message. |
 | Someone tries to join mid-season | Rejected; roster locked at round 1. |
 | TMDB is down | Search returns a clear error; cached film data continues to serve. |

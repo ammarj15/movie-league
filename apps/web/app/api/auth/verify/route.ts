@@ -35,7 +35,11 @@ export async function POST(request: Request): Promise<Response> {
   const supabase = await createSupabaseServerClient()
   const user = await verifyEitherTokenType(supabase, email, token)
 
-  if (!user) return json({ error: 'invalid_code' }, 401)
+  // Carries its own message: the shared fallback for a 401 is "you are signed out",
+  // which is the opposite of what happened here.
+  if (!user) {
+    return json({ error: 'invalid_code', message: 'That code is wrong or has expired.' }, 401)
+  }
 
   const { profile, created } = await ensureProfile(getDb(), user.id, fallbackDisplayName(email))
 

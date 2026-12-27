@@ -1,0 +1,54 @@
+/**
+ * Calling our own API from the browser.
+ *
+ * Every write in the app goes through here rather than through a server action: the
+ * routes are what a mobile client would call, and keeping the web app on the same path
+ * is what stops a rule quietly growing a second implementation on the way to the
+ * database.
+ */
+
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    /** The stable `error` code from the body, for callers that must branch on it. */
+    readonly reason: string | null,
+  ) {
+    super(message)
+    this.name = 'ApiError'
+  }
+}
+
+export async function send<T>(url: string, method: string, body?: unknown): Promise<T> {
+  const response = await fetch(url, {
+    method,
+    ...(body === undefined
+      ? {}
+      : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
+  })
+
+  const payload: unknown = await response.json().catch(() => null)
+
+  if (!response.ok) {
+    const { message, error } = (payload ?? {}) as { message?: string; error?: string }
+    throw new ApiError(message ?? messageForStatus(response.status), response.status, error ?? null)
+  }
+
+  return payload as T
+}
+
+export const post = <T>(url: string, body?: unknown) => send<T>(url, 'POST', body)
+export const patch = <T>(url: string, body?: unknown) => send<T>(url, 'PATCH', body)
+export const del = <T>(url: string, body?: unknown) => send<T>(url, 'DELETE', body)
+
+/**
+ * Only reached when a route answers without a `message`. Routes are expected to carry
+ * their own wording -- this exists so an unhandled status never shows the member a
+ * blank alert, not as the place to write copy.
+ */
+const messageForStatus = (status: number): string => {
+  if (status === 401) return 'You are signed out. Sign in and try again.'
+  if (status === 403) return 'Only the commissioner can do that.'
+  if (status === 404) return 'That is no longer there.'
+  return 'Something went wrong.'
+}

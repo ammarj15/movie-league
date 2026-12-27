@@ -2,12 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createTestDb, type TestDb } from '../testing/pglite'
 import { rejectionMessage } from '../testing/rejection'
 import { leagueMembers, profiles } from '../schema'
-import {
-  createLeague,
-  findLeagueByInviteCode,
-  getLeagueForMember,
-  listLeaguesForUser,
-} from './leagues'
+import { createLeague, getLeagueForMember, listLeaguesForUser } from './leagues'
 import { eq } from 'drizzle-orm'
 
 let harness: TestDb
@@ -173,14 +168,5 @@ describe('listLeaguesForUser', () => {
 
     const [summary] = await listLeaguesForUser(harness.db, ada)
     expect(summary?.memberCount).toBe(1)
-  })
-})
-
-describe('findLeagueByInviteCode', () => {
-  it('finds a league by its code and nothing by a wrong one', async () => {
-    const league = await newLeague()
-
-    expect((await findLeagueByInviteCode(harness.db, 'ABC234'))?.id).toBe(league.id)
-    expect(await findLeagueByInviteCode(harness.db, 'NOPE22')).toBeNull()
   })
 })

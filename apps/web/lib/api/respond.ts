@@ -32,8 +32,48 @@ export const unauthorized = (): Response => json({ error: 'unauthorized' }, 401)
  */
 export const notFound = (): Response => json({ error: 'not_found' }, 404)
 
-export const badRequest = (message: string): Response =>
-  json({ error: 'invalid_request', message }, 400)
+/**
+ * The request itself is wrong. `reason` defaults to a generic code and is worth setting
+ * whenever a client might need to branch rather than just print the message -- the
+ * leave route's `successor_required` is the case. Nothing branches on it yet: the web
+ * UI keeps its picker visible and prints the message. It is there so a mobile client,
+ * or a later version of this one, does not have to match on English.
+ */
+export const badRequest = (message: string, reason = 'invalid_request'): Response =>
+  json({ error: reason, message }, 400)
+
+/**
+ * The caller is a member and may see this league; they may not do this to it.
+ *
+ * Deliberately not 404. SPEC rule 1 hides a league from people who are not in it, and
+ * `notFound` is what does that. Giving a member 404 for a commissioner-only action
+ * would deny the existence of a league whose roster they are looking at -- a fiction
+ * that protects nothing, because they already know it is there.
+ */
+export const forbidden = (message: string): Response => json({ error: 'forbidden', message }, 403)
+
+/**
+ * The request was well-formed and permitted; the league is in a state that refuses it.
+ * `error` carries the reason as a stable string so a client can choose its own wording
+ * rather than parsing ours.
+ */
+export const conflict = (reason: string, message: string): Response =>
+  json({ error: reason, message }, 409)
+
+/** A field that must be a well-formed uuid, or null. */
+export const uuidField = (body: Record<string, unknown>, field: string): string | null => {
+  const value = stringField(body, field)
+  return value !== null && isUuid(value) ? value : null
+}
+
+const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+/**
+ * Checked before a query rather than after one fails: Postgres rejects a malformed
+ * uuid at parse time, and letting that become a 500 tells a caller their guess was at
+ * least well-formed -- a smaller oracle than 403, but an oracle.
+ */
+export const isUuid = (value: string): boolean => uuidPattern.test(value)
 
 /** The request was fine; we could not serve it. Retrying later is the right response. */
 export const serviceUnavailable = (message: string): Response =>

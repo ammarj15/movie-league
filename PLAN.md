@@ -100,6 +100,11 @@ ranked ≥1 film never scores below a no-show. Plus a regression test pinning th
 anomaly at its measured rate with a **pinned PRNG and seed**, so a future change can't quietly
 worsen it and the figures in SPEC.md stay reproducible. Full `pnpm verify` output pasted.
 
+**Status: DONE** (PR #3, merged before M1). All six worked examples pass, written before the
+implementation. The property search varies every voter's ballot, exhaustive at 3 and 4 films
+and a pinned 2,000,000-configuration sample at 5. The status line was missed at the time and
+is recorded here retrospectively.
+
 ---
 
 ## M3 — Invites, joining, and the locked roster
@@ -109,11 +114,79 @@ worsen it and the figures in SPEC.md stay reproducible. Full `pnpm verify` outpu
   at join time — a league of 1 or 2 is a valid, joinable state. The 3-member minimum is a
   precondition for *starting a season*, enforced on `POST /api/leagues/:id/seasons`.
 - Roster lock: joins rejected once round 1 opens.
-- Commissioner powers gated: remove member before round 1 or between seasons, never mid-season.
+- Commissioner powers gated: kick, hand over, and leave — before round 1 or between seasons,
+  never mid-season.
 
-**Verify:** Tests covering join by code, join a full league, join after round 1 opens, join
-twice, join with a rotated-away code. Screenshots of the join flow on **mobile viewport**
-and desktop.
+**Scope change, agreed before building.** Only the commissioner ends a membership: they kick
+others, and they leave only by naming a successor. Ordinary members have no self-leave. A
+departed member can rejoin with a current code if there is room. All three amend SPEC.md
+rather than implement it; see DECISIONS.md.
+
+**Verify:** Tests covering join by code, join a full league, join twice, join with a
+rotated-away code, rejoin after being kicked, and every refusal on kick, transfer and leave.
+Screenshots of the join flow on **mobile viewport** and desktop.
+
+**One test deferred to M4, deliberately.** "Join after round 1 opens" cannot be driven
+end-to-end here, because `seasons` and `rounds` do not exist. What M3 does instead: the rule
+lives in `canJoinLeague` in core, tested exhaustively against both values of
+`seasonInProgress`; every route asks the single seam `isSeasonInProgress`, which returns
+false and says so; and the route tests mock that one export to drive the locked-roster path
+through the real handler. M4 replaces one function body and owns the end-to-end test.
+
+**Status: DONE.** Verified on a real signed-in session against the live Supabase project.
+
+- `pnpm verify` green at 367 tests, up from 236 at the end of M1.
+- `next build` clean, with `members/me` and `members/[uid]` both registered — Next resolves
+  the static segment first. No secret, connection string or database driver in `.next/static`.
+- Migration 0002 applied to the live project. The cap proven there, not only on PGlite:
+  inserting a sixth member returned `league_members_capacity: league fab432e1… is full at
+  5 of 5 members`, and the probe rows were removed afterwards.
+- **Live run through the UI**: joined a league by typing `sun-24m` (lowercase, hyphenated,
+  normalised to `SUN24M`); kicked a member and watched the roster and the "members needed"
+  line both update; handed the league over and lost the commissioner controls in the same
+  render. Afterwards the database agreed with itself — `leagues.commissioner_id` and
+  `league_members.role` both named the successor.
+- Screenshots at 375px and desktop: the league page with Remove buttons and the successor
+  picker, the invite panel, the join confirmation, the full-league rejection, the bad-code
+  page, the code-entry form, and a member's view with every commissioner control absent.
+- All screenshot fixtures removed afterwards; the live database is back to the single
+  league and single member M1 left it with.
+
+One bug the live run found, which no test could have: the league page read
+`you are the {myRole}`, rendering "you are the member". M1 never produced a non-commissioner,
+so the wording had never been seen.
+
+**The pre-review subagent found two more, both real, both now fixed with tests that fail
+against the old code:**
+
+- **A typo deleted a league.** `uuidField` answered `null` for "absent" and for "present but
+  not a user id" alike, so `{"successorId": "nope"}` from a commissioner with no other
+  members collapsed to "named nobody" — which means *delete the league*. Core guarded the
+  case; the route defeated the guard before core ever saw it. Only a field that is absent
+  entirely now counts as naming nobody.
+- **A crafted invite link returned a 500.** Next has already percent-decoded a dynamic
+  segment, and the page decoded it again: `/join/%25` threw a `URIError` that was not a
+  `LeagueError`, so it was rethrown. `/join/%2541` silently became `A`.
+
+That second one existed because the page had no tests at all. Both the page and the join
+route now go through one tested `resolveJoin`, so the confirmation someone sees and the
+answer they get on pressing the button cannot disagree. `lib/client/api.ts` gained tests too.
+
+Also from the review: the capacity race-catch is now actually exercised (it was asserted
+in two documents and reached by no test); rotation's "allowed mid-season" is a predicate in
+core rather than an `if` and a comment in a handler; `schema.ts` no longer carries the
+pre-amendment "cannot appear in a future season"; the leave response no longer hands the
+departing commissioner the successor's view of the league; and the invite-code retry is one
+helper instead of two copies. Final count 385 tests.
+
+**Noted, not fixed:** a burst of concurrent page loads queued behind the deliberate `max: 1`
+connection pool until Supabase's statement timeout cancelled a query. Self-inflicted by the
+screenshot harness, and `max: 1` is M1's considered choice for serverless — but it is worth
+remembering that one slow query serialises an instance.
+
+**Carried forward from M1, still open:** Vercel Deployment Protection is on for production,
+so an invite link to the production URL still bounces anyone but the account owner. A
+dashboard toggle, not a code change, and it must come off before a real person is invited.
 
 ---
 
@@ -132,6 +205,12 @@ The scheduling backbone, with time made testable.
 **Verify:** A test runs a full 6-round season in milliseconds by advancing the fake clock,
 asserting the phase at each boundary. A DST-crossing test proves deadlines land at the
 intended local hour. Test proving phase is correct with no scheduler having ever run.
+
+**Owed from M3:** replace the body of `isSeasonInProgress` in `packages/db` — it returns a
+hardcoded `false` and is the only thing between M3's roster lock and a real answer. Then
+write the end-to-end tests M3 could not: a join, a kick, a hand-over and a leave each
+rejected once round 1 has actually opened, against real `seasons` and `rounds` rows rather
+than a mocked export.
 
 ---
 
