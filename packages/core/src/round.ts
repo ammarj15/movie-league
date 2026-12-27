@@ -158,6 +158,13 @@ export function effectiveDeadlines(
   // the only tool available for a stuck one -- recomputing the chain purely from the
   // template would silently discard it.
   const submissionCloses = latest(times.submissionClosesAt, derived)
+
+  // The index counts AUTOMATIC extensions, and only those that still matter. Once the
+  // commissioner's own deadline is governing, the automatic ones have been overtaken
+  // and reporting ten of them would have M9 mail the league about ten extensions that
+  // never happened -- SPEC.md § Data model makes this the `occurrence` key for
+  // `round_extended`, and a manual extension has its own kind, `deadline_extended`.
+  const announced = derived.getTime() >= times.submissionClosesAt.getTime() ? extensionIndex : 0
   const votingOpens = latest(
     times.votingOpensAt,
     addLocalDays(submissionCloses, config.watchingDays, timeZone),
@@ -167,7 +174,7 @@ export function effectiveDeadlines(
     addLocalDays(votingOpens, config.votingDays, timeZone),
   )
 
-  return { submissionCloses, votingOpens, votingCloses, backstop, extensionIndex }
+  return { submissionCloses, votingOpens, votingCloses, backstop, extensionIndex: announced }
 }
 
 /**
@@ -190,7 +197,17 @@ export function roundPhase(
   if (now.getTime() < state.times.opensAt.getTime()) return 'scheduled'
 
   const schedule = effectiveDeadlines(state, now, config)
-  const viable = state.submittedAt.length >= config.minSubmissionsPerRound
+
+  // "**Never reached** 3 films", not "has fewer than 3 right now". The distinction only
+  // bites after the backstop: three films arriving late would otherwise un-expire a
+  // round that is terminal, walking it forward into `watching` and reviving a round a
+  // replacement has already been materialised against.
+  //
+  // The test is whether the third film landed by the effective close. The derived close
+  // is always strictly after the third submission EXCEPT when the backstop capped it --
+  // which is exactly the case this has to catch.
+  const third = state.submittedAt[config.minSubmissionsPerRound - 1]
+  const viable = third !== undefined && third.getTime() <= schedule.submissionCloses.getTime()
 
   if (now.getTime() < schedule.submissionCloses.getTime()) return 'submitting'
 

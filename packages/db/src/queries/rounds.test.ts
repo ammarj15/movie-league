@@ -276,6 +276,31 @@ describe('appendRound', () => {
     ).rejects.toThrow(RoundError)
   })
 
+  it('does not become the current round', async () => {
+    // Rounds are chained and never overlap. Appending one while round 1 is still
+    // submitting must not abandon round 1 and open two at once -- which is what
+    // picking the highest index as "current" does.
+    await appendRound(harness.db, seasonId, { prompt: 'best sequel', now: opensAt })
+
+    const current = await resolveCurrentRound(harness.db, leagueId, opensAt)
+    expect(current?.round.id).toBe(roundOne.id)
+    expect(current?.phase).toBe('submitting')
+  })
+
+  it('is planned from the end of the chain, not from today', async () => {
+    // A round appended in January and reached in April must not carry January's
+    // deadlines: it would derive as `expired` the instant it became current, with no
+    // submission window at all. M8 rewrites these when the round before it finalises.
+    const added = await appendRound(harness.db, seasonId, {
+      prompt: 'best sequel',
+      now: opensAt,
+    })
+
+    expect(added.opensAt.toISOString()).toBe(roundOne.votingClosesAt.toISOString())
+    expect(added.submissionClosesAt.getTime()).toBeGreaterThan(roundOne.votingClosesAt.getTime())
+    expect(toWallTime(added.submissionClosesAt, timeZone).hour).toBe(20)
+  })
+
   it('refuses a season that does not exist', async () => {
     await expect(
       appendRound(harness.db, id(99), { prompt: 'anything', now: opensAt }),
@@ -292,6 +317,16 @@ describe('cancelRound', () => {
     expect(replacement.index).toBe(2)
     expect(replacement.replacesRoundId).toBe(roundOne.id)
     expect(replacement.prompt).toBeNull()
+  })
+
+  it("offers the cancelled round's prompt as a default for the replacement", async () => {
+    // SPEC.md § Edge cases. Offered, not copied: the column stays null so the round
+    // cannot open until a human has written one.
+    await cancelRound(harness.db, roundOne.id, opensAt)
+    const current = await resolveCurrentRound(harness.db, leagueId, opensAt)
+
+    expect(current?.round.prompt).toBeNull()
+    expect(current?.suggestedPrompt).toBe('best heist movie')
   })
 
   it('makes the replacement the current round', async () => {

@@ -80,6 +80,21 @@ export function validateDisplayName(name: string): string {
   return validateName(name, 'display name', displayNameMaxLength)
 }
 
+/**
+ * A round's prompt -- "best heist movie".
+ *
+ * Longer than a league name because it is a sentence rather than a label, and it gets
+ * a whole line of the round panel to itself. Its own function rather than reusing
+ * `validateLeagueName`, which until M4 is what the season routes called: a commissioner
+ * writing a long prompt was told "league name cannot exceed 60 characters", which names
+ * the wrong thing and states a limit SPEC.md never set for prompts.
+ */
+export const promptMaxLength = 120
+
+export function validatePrompt(prompt: string): string {
+  return validateName(prompt, 'prompt', promptMaxLength)
+}
+
 function validateName(name: string, label: string, maxLength: number): string {
   const normalised = normaliseLeagueName(name)
 

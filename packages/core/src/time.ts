@@ -74,6 +74,27 @@ const asIfUtc = (wall: WallTime): number =>
   Date.UTC(wall.year, wall.month - 1, wall.day, wall.hour, wall.minute, wall.second)
 
 /**
+ * Carry an out-of-range field into the next one: day 42 of February is 14 March.
+ *
+ * `addLocalDays` and `deadlineAfter` both build their target by adding to `day` and
+ * leaving the result unnormalised, because `Date.UTC` carries it anyway. That is fine
+ * for the pivot -- and was a bug everywhere the raw fields were then COMPARED against a
+ * real wall time, which is normalised by construction and so could never match. See
+ * DECISIONS.md.
+ */
+function normaliseWall(wall: WallTime): WallTime {
+  const carried = new Date(asIfUtc(wall))
+  return {
+    year: carried.getUTCFullYear(),
+    month: carried.getUTCMonth() + 1,
+    day: carried.getUTCDate(),
+    hour: carried.getUTCHours(),
+    minute: carried.getUTCMinutes(),
+    second: carried.getUTCSeconds(),
+  }
+}
+
+/**
  * Minutes to **add to UTC** to get local time: -300 for New York in January, +630 for
  * Lord Howe in winter. Derived by differencing rather than by parsing a `longOffset`
  * name, so a zone on a half-hour or quarter-hour offset needs no special case.
@@ -111,7 +132,11 @@ const sameWallTime = (a: WallTime, b: WallTime): boolean =>
  * conversion, the zone database changes by political decision rather than by rule, and
  * an unhandled gap here would produce a deadline silently an hour out.
  */
-export function fromWallTime(wall: WallTime, timeZone: string): Date {
+export function fromWallTime(input: WallTime, timeZone: string): Date {
+  // Normalised FIRST, because the round-trip check below compares against it. A caller
+  // passing `{month: 2, day: 42}` is asking for 14 March, and `toWallTime` will only
+  // ever answer in carried form.
+  const wall = normaliseWall(input)
   const pivot = asIfUtc(wall)
   const day = 24 * 60 * minute
 

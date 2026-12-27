@@ -246,3 +246,57 @@ describe('generating a deadline at the league-local deadline hour', () => {
     )
   })
 })
+
+/**
+ * The sweep that should have existed from the start.
+ *
+ * Every DST test above happens to avoid the path production actually uses. `addLocalDays`
+ * and `deadlineAfter` build their target by adding to the `day` field and leaving it
+ * out of range -- day 42 of February -- so a bug in handling that is invisible to any
+ * test whose arithmetic stays inside one month, or whose result lands clear of a
+ * transition. The original pair of tests did both.
+ *
+ * This sweeps every start date across a DST month in two zones with different shift
+ * widths and asserts the only thing that matters: the deadline hour never moves. It
+ * fails on 2027-03-14 against the implementation that shipped an hour earlier.
+ */
+describe('the deadline hour survives every crossing', () => {
+  const hour = 20
+
+  const sweep = (timeZone: string, year: number, month: number, days: number) => {
+    const offenders: string[] = []
+    for (let day = 1; day <= 31; day += 1) {
+      const anchor = fromWallTime({ year, month, day, hour, minute: 0, second: 0 }, timeZone)
+      // A day that does not exist in this month rolls into the next one; harmless,
+      // it just makes the sweep slightly longer than the month.
+      for (const landed of [
+        addLocalDays(anchor, days, timeZone),
+        deadlineAfter(anchor, days, timeZone, hour),
+      ]) {
+        const wall = toWallTime(landed, timeZone)
+        if (wall.hour !== hour || wall.minute !== 0) {
+          offenders.push(
+            `${year}-${month}-${day} +${days}d -> ${wall.day}/${wall.month} ${wall.hour}:${String(wall.minute).padStart(2, '0')}`,
+          )
+        }
+      }
+    }
+    return offenders
+  }
+
+  it.each([
+    ['America/New_York', 2027, 2, 21],
+    ['America/New_York', 2027, 3, 21],
+    ['America/New_York', 2027, 10, 21],
+    ['America/New_York', 2027, 11, 21],
+    // The 30-day backstop step, which overflows a month almost every time.
+    ['America/New_York', 2027, 2, 30],
+    ['America/New_York', 2027, 10, 30],
+    // Thirty-minute shifts, where an hour-shaped assumption survives New York.
+    ['Australia/Lord_Howe', 2027, 3, 21],
+    ['Australia/Lord_Howe', 2027, 9, 21],
+    ['Australia/Lord_Howe', 2027, 3, 30],
+  ])('%s, from every day of month %i, +%i local days', (timeZone, year, month, days) => {
+    expect(sweep(timeZone as string, year as number, month as number, days as number)).toEqual([])
+  })
+})

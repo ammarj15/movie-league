@@ -42,8 +42,10 @@ export {
   leagueNameMaxLength,
   normaliseDisplayName,
   normaliseLeagueName,
+  promptMaxLength,
   validateDisplayName,
   validateLeagueName,
+  validatePrompt,
   validateTimeZone,
   LeagueError,
 } from './league'

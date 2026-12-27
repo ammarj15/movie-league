@@ -54,6 +54,14 @@ export interface CurrentRound {
   readonly schedule: RoundSchedule
   /** The league's zone, which is what every deadline above was generated in. */
   readonly timeZone: string
+  /**
+   * The prompt of the round this one replaces, when it has one and this round does not.
+   *
+   * SPEC.md § Edge cases offers it as a prefilled default rather than copying it: a
+   * replacement "needs its own prompt", so the column stays null until a human writes
+   * one, and the round cannot open before they do.
+   */
+  readonly suggestedPrompt: string | null
 }
 
 const stateOf = (round: RoundRow, timeZone: string, submittedAt: readonly Date[]): RoundState => ({
@@ -105,7 +113,14 @@ export async function resolveCurrentRound(
   const phase = roundPhase(state, now)
 
   if (phase !== 'expired') {
-    return { season, round, phase, schedule: effectiveDeadlines(state, now), timeZone }
+    return {
+      season,
+      round,
+      phase,
+      schedule: effectiveDeadlines(state, now),
+      timeZone,
+      suggestedPrompt: await replacedPrompt(db, round),
+    }
   }
 
   // Expired, and terminal. The season needs something to open, so the replacement is
@@ -120,30 +135,72 @@ export async function resolveCurrentRound(
     phase: roundPhase(replacementState, now),
     schedule: effectiveDeadlines(replacementState, now),
     timeZone,
+    suggestedPrompt: round.prompt,
   }
 }
 
-/** The highest-indexed round the commissioner has not cancelled, and that nothing replaces. */
+/** The prompt of the round this one stands in for, if it needs one and that one had one. */
+async function replacedPrompt(db: Db, round: RoundRow): Promise<string | null> {
+  if (round.prompt !== null || round.replacesRoundId === null) return null
+
+  const [replaced] = await db
+    .select({ prompt: rounds.prompt })
+    .from(rounds)
+    .where(eq(rounds.id, round.replacesRoundId))
+    .limit(1)
+
+  return replaced?.prompt ?? null
+}
+
+/**
+ * The round a season is actually on: the **lowest**-indexed round that is still live.
+ *
+ * Lowest, not highest. Rounds are chained and never overlap -- SPEC.md § Round lifecycle:
+ * "A league has at most one active round at any time" -- so the current round is the
+ * earliest one that has not been cancelled, replaced or finalised. Taking the highest
+ * index instead means a commissioner pressing "add a round" mid-season abandons the round
+ * the league is playing and opens two at once.
+ *
+ * When every round is finalised there is no live one; the last finalised round is returned
+ * so the league still has something to show. M8, which owns finalisation and chaining,
+ * decides what comes after it.
+ */
 async function latestLiveRound(db: Db, seasonId: string): Promise<RoundRow | null> {
   const replaced = db
     .select({ id: rounds.replacesRoundId })
     .from(rounds)
     .where(and(eq(rounds.seasonId, seasonId), isNotNull(rounds.replacesRoundId)))
 
-  const [round] = await db
+  const live = and(
+    eq(rounds.seasonId, seasonId),
+    ne(rounds.status, 'cancelled'),
+    ne(rounds.status, 'finalised'),
+    sql`${rounds.id} NOT IN ${replaced}`,
+  )
+
+  const [current] = await db.select().from(rounds).where(live).orderBy(asc(rounds.index)).limit(1)
+  if (current) return current
+
+  const [last] = await db
     .select()
     .from(rounds)
-    .where(
-      and(
-        eq(rounds.seasonId, seasonId),
-        ne(rounds.status, 'cancelled'),
-        sql`${rounds.id} NOT IN ${replaced}`,
-      ),
-    )
+    .where(and(eq(rounds.seasonId, seasonId), eq(rounds.status, 'finalised')))
     .orderBy(desc(rounds.index))
     .limit(1)
 
-  return round ?? null
+  return last ?? null
+}
+
+/** The instant the chain currently runs out to: the last round's voting close. */
+async function chainEnd(db: Db, seasonId: string): Promise<Date | null> {
+  const [last] = await db
+    .select({ votingClosesAt: rounds.votingClosesAt })
+    .from(rounds)
+    .where(eq(rounds.seasonId, seasonId))
+    .orderBy(desc(rounds.index))
+    .limit(1)
+
+  return last?.votingClosesAt ?? null
 }
 
 /**
@@ -288,10 +345,16 @@ export async function appendRound(
       .limit(1)
     if (!league) throw new RoundError('no such league')
 
+    // Planned from the END OF THE CHAIN, not from now. Rounds are chained and never
+    // overlap, so a round appended in January and reached in April must not carry
+    // January's deadlines -- it would derive as `expired` the instant it became
+    // current, with no submission window at all. M8 rewrites these when the round
+    // before it finalises; until then they are a coherent placeholder rather than a
+    // date already in the past.
     const round = await appendRoundRow(tx, {
       seasonId,
       timeZone: league.timeZone,
-      now: input.now,
+      now: (await chainEnd(tx, seasonId)) ?? input.now,
       prompt: input.prompt,
     })
 

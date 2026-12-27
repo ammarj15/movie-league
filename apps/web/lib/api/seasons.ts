@@ -9,6 +9,7 @@
 
 import {
   effectiveDeadlines,
+  latest,
   roundPhase,
   type RoundPhase,
   type RoundSchedule,
@@ -56,8 +57,13 @@ export const serialiseRound = (
   votingOpensAt: schedule.votingOpens.toISOString(),
   votingClosesAt: schedule.votingCloses.toISOString(),
   extensionIndex: schedule.extensionIndex,
-  /** Only meaningful while the round is still filling; harmless afterwards. */
-  expiresAt: schedule.backstop.toISOString(),
+  /**
+   * When an unfilled round gives up. The LATER of the backstop and the effective
+   * close, not the raw backstop: a commissioner who deliberately extended past day 30
+   * defers expiry, and showing the raw backstop would print a date already in the past
+   * beside a round that is still happily open.
+   */
+  expiresAt: latest(schedule.backstop, schedule.submissionCloses).toISOString(),
 })
 
 export const serialiseCurrentRound = (current: CurrentRound) =>
@@ -90,6 +96,9 @@ export type ResolvedSeason =
  * the same single answer every route in the app gives.
  */
 export async function resolveSeason(leagueId: string): Promise<ResolvedSeason> {
+  // One instant for the whole resolution. Two calls to `now()` can straddle a deadline,
+  // and then the phase and the schedule in the same response disagree.
+  const instant = now()
   const userId = await getSessionUserId()
   if (!userId) return { ok: false, response: unauthorized() }
   if (!isUuid(leagueId)) return { ok: false, response: notFound() }
@@ -103,7 +112,7 @@ export async function resolveSeason(leagueId: string): Promise<ResolvedSeason> {
       userId,
       league,
       actorIsCommissioner: league.myRole === 'commissioner',
-      current: await resolveCurrentRound(getDb(), league.id, now()),
+      current: await resolveCurrentRound(getDb(), league.id, instant),
     },
   }
 }
@@ -134,6 +143,7 @@ export type ResolvedRound =
  * the wrong phase.
  */
 export async function resolveRound(roundId: string): Promise<ResolvedRound> {
+  const instant = now()
   const userId = await getSessionUserId()
   if (!userId) return { ok: false, response: unauthorized() }
   if (!isUuid(roundId)) return { ok: false, response: notFound() }
@@ -160,8 +170,8 @@ export async function resolveRound(roundId: string): Promise<ResolvedRound> {
       league,
       actorIsCommissioner: league.myRole === 'commissioner',
       round: found.round,
-      phase: roundPhase(state, now()),
-      schedule: effectiveDeadlines(state, now()),
+      phase: roundPhase(state, instant),
+      schedule: effectiveDeadlines(state, instant),
     },
   }
 }

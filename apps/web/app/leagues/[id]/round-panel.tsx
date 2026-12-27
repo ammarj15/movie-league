@@ -2,6 +2,7 @@
 
 import { useRouter } from 'next/navigation'
 import { useState } from 'react'
+import { addLocalDays } from '@movie-league/core'
 import { patch, post } from '@/lib/client/api'
 
 export interface RoundView {
@@ -31,14 +32,22 @@ export function RoundPanel({
   seasonId,
   plannedRounds,
   viewerIsCommissioner,
+  suggestedPrompt,
 }: {
   round: RoundView
   seasonId: string
   plannedRounds: number
   viewerIsCommissioner: boolean
+  /**
+   * SPEC.md § Edge cases: "Replacement round after a cancellation | Needs its own
+   * prompt. The cancelled round's prompt is offered as a prefilled default." Offered,
+   * not copied -- `cancelRound` deliberately leaves the column null so the round
+   * cannot open until a human has looked at it.
+   */
+  suggestedPrompt: string | null
 }) {
   const router = useRouter()
-  const [prompt, setPrompt] = useState('')
+  const [prompt, setPrompt] = useState(suggestedPrompt ?? '')
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
 
@@ -62,10 +71,14 @@ export function RoundPanel({
   const extend = () => {
     const deadline = deadlineFor(round.phase)
     if (!deadline) return
-    const current = new Date(round[deadline.field])
-    // A week is the obvious unit for a stuck round, and picking it here keeps the
-    // commissioner off a date picker on a phone. The API takes any later instant.
-    const to = new Date(current.getTime() + 7 * 24 * 3_600_000)
+    // Seven LEAGUE-LOCAL days, not 7 x 24 hours. SPEC.md § Durations applies to every
+    // duration in the app, extensions included: fixed hours across a DST boundary land
+    // the new deadline at 19:00 or 21:00 local, and because the cascade then derives
+    // the rest of the chain from it, the whole round inherits the wrong hour.
+    //
+    // A week is the obvious unit for a stuck round, and fixing it here keeps the
+    // commissioner off a date picker on a phone. The API accepts any later instant.
+    const to = addLocalDays(new Date(round[deadline.field]), 7, round.timeZone)
     return run(
       () => patch(`/api/rounds/${round.id}`, { deadline: deadline.field, to: to.toISOString() }),
       'Could not extend the deadline.',

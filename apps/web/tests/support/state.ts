@@ -33,7 +33,14 @@ export const asUser = (userId: string | null) => {
   state.userId = userId
 }
 
-/** Move the clock the routes read. A fresh one per call, so tests cannot rewind. */
+/**
+ * Move the clock the routes read.
+ *
+ * A **fresh** clock each call, which deliberately does let a test jump backwards --
+ * `mutableClock` refuses to rewind, and that guard is for a single timeline, not for a
+ * test setting up an unrelated scenario. An earlier version of this comment claimed the
+ * opposite; it was simply wrong about its own code.
+ */
 export const atTime = (instant: Date) => {
   state.clock = mutableClock(instant)
 }

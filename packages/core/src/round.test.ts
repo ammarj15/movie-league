@@ -134,6 +134,27 @@ describe('a round that cannot fill', () => {
     expect(roundPhase(full, at('2027-09-01T00:00:00Z'))).toBe('awaiting_finalisation')
   })
 
+  it('stays expired even if three films arrive long afterwards', () => {
+    // The mirror of the test above, and the one that matters more: `expired` is
+    // terminal. SPEC.md says "never reached 3 films", not "has fewer than 3 right
+    // now" -- and by the time a late third film lands, a replacement round has
+    // already been materialised against this one.
+    const tooLate = round({ submittedAt: threeBy('2027-03-01T12:00:00Z') })
+    expect(roundPhase(tooLate, at('2027-03-01T12:00:00Z'))).toBe('expired')
+    expect(roundPhase(tooLate, at('2027-06-01T00:00:00Z'))).toBe('expired')
+  })
+
+  it('still runs a round whose third film arrived just inside the backstop', () => {
+    // The boundary the rule above must not overreach: a film landing before the
+    // effective close is in time, however many extensions it took to get there.
+    // Ten increments take the close to the backstop itself, 2027-02-06 20:00 local,
+    // so watching runs to 2027-02-27 20:00 and voting to 2027-03-03 20:00.
+    const justInTime = round({ submittedAt: threeBy('2027-02-06T00:00:00Z') })
+    expect(roundPhase(justInTime, at('2027-02-06T00:00:00Z'))).toBe('submitting')
+    expect(roundPhase(justInTime, at('2027-02-20T00:00:00Z'))).toBe('watching')
+    expect(roundPhase(justInTime, at('2027-03-01T00:00:00Z'))).toBe('voting')
+  })
+
   it('cannot expire while still inside its original window', () => {
     expect(roundPhase(round(), at('2027-01-05T00:00:00Z'))).toBe('submitting')
   })
@@ -196,6 +217,22 @@ describe('the effective deadlines', () => {
     expect(schedule.votingOpens.getTime() - schedule.submissionCloses.getTime()).toBe(
       21 * 24 * 3_600_000,
     )
+  })
+
+  it('stops counting automatic extensions once a manual one overtakes them', () => {
+    // SPEC.md § Data model makes extensionIndex the `occurrence` key for M9's
+    // `round_extended` mail, which covers AUTO-extension only -- a commissioner's own
+    // extension has its own kind. Reporting ten here would mail the league about ten
+    // extensions that never happened.
+    const manual = round({
+      submittedAt: [at('2027-01-05T12:00:00Z')],
+      times: { ...times, submissionClosesAt: at('2027-03-02T01:00:00Z') },
+    })
+
+    expect(effectiveDeadlines(manual, at('2027-02-10T00:00:00Z')).extensionIndex).toBe(0)
+    // And the automatic count is still reported while it is the one governing.
+    const auto = round({ submittedAt: [at('2027-01-05T12:00:00Z')] })
+    expect(effectiveDeadlines(auto, at('2027-01-12T00:00:00Z')).extensionIndex).toBeGreaterThan(0)
   })
 
   it('respects a commissioner who pushed a live voting deadline out by hand', () => {

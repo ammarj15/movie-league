@@ -281,18 +281,18 @@ describe('PATCH /api/rounds/:id', () => {
     expect((await read(response)).status).toBe(403)
   })
 
-  it('pushes a deadline later', async () => {
+  it('pushes the live deadline later', async () => {
     const round = await openRoundOne()
     asUser(ada)
 
     const { status, body } = await read(
       await patchRoundRoute(
-        jsonRequest({ deadline: 'votingClosesAt', to: '2027-03-01T01:00:00Z' }, 'PATCH'),
+        jsonRequest({ deadline: 'submissionClosesAt', to: '2027-01-20T01:00:00Z' }, 'PATCH'),
         params({ id: round.id }),
       ),
     )
     expect(status).toBe(200)
-    expect((body as { round: RoundView }).round.votingClosesAt).toBe('2027-03-01T01:00:00.000Z')
+    expect((body as { round: RoundView }).round.submissionClosesAt).toBe('2027-01-20T01:00:00.000Z')
   })
 
   it('refuses to pull a deadline earlier, rather than appearing to accept it', async () => {
@@ -303,12 +303,63 @@ describe('PATCH /api/rounds/:id', () => {
 
     const { status, body } = await read(
       await patchRoundRoute(
-        jsonRequest({ deadline: 'votingClosesAt', to: '2027-01-10T01:00:00Z' }, 'PATCH'),
+        jsonRequest({ deadline: 'submissionClosesAt', to: '2027-01-05T01:00:00Z' }, 'PATCH'),
         params({ id: round.id }),
       ),
     )
     expect(status).toBe(409)
     expect(body).toMatchObject({ error: 'not_later' })
+  })
+
+  it('refuses a deadline later than the column but earlier than the effective one', async () => {
+    // The thing that actually gets ignored is anything below max(stored, derived).
+    // By this date the round has auto-extended for weeks, so a value a day past the
+    // stored column is still in its past -- accepting it would write a row and
+    // change nothing, which is the "appearing to accept it" SPEC.md forbids.
+    const round = await openRoundOne()
+    atTime(new Date('2027-01-25T00:00:00Z'))
+    asUser(ada)
+
+    const { status, body } = await read(
+      await patchRoundRoute(
+        jsonRequest({ deadline: 'submissionClosesAt', to: '2027-01-09T01:00:00Z' }, 'PATCH'),
+        params({ id: round.id }),
+      ),
+    )
+    expect(status).toBe(409)
+    expect(body).toMatchObject({ error: 'not_later' })
+  })
+
+  it('refuses to extend a deadline the round is not waiting on', async () => {
+    // Extending submissions on a round in `watching` would walk it BACKWARDS into
+    // `submitting`, reopening the lineup after it was revealed and restarting the
+    // 21-day watch window. Only the live deadline may move.
+    const round = await openRoundOne()
+    asUser(ada)
+
+    const { status, body } = await read(
+      await patchRoundRoute(
+        jsonRequest({ deadline: 'votingClosesAt', to: '2027-03-01T01:00:00Z' }, 'PATCH'),
+        params({ id: round.id }),
+      ),
+    )
+    expect(status).toBe(409)
+    expect(body).toMatchObject({ error: 'not_the_live_deadline' })
+  })
+
+  it('refuses any extension on a round with no live deadline', async () => {
+    const round = await openRoundOne()
+    atTime(new Date('2027-02-07T01:00:00Z'))
+    asUser(ada)
+
+    const { status, body } = await read(
+      await patchRoundRoute(
+        jsonRequest({ deadline: 'submissionClosesAt', to: '2027-04-01T01:00:00Z' }, 'PATCH'),
+        params({ id: round.id }),
+      ),
+    )
+    expect(status).toBe(409)
+    expect(body).toMatchObject({ error: 'no_live_deadline' })
   })
 
   it('defers expiry when the commissioner extends past the backstop', async () => {

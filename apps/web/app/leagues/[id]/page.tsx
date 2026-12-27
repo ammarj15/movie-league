@@ -90,6 +90,7 @@ export default async function LeaguePage({ params }: { params: Promise<{ id: str
           seasonId={current.season.id}
           plannedRounds={current.season.plannedRounds}
           viewerIsCommissioner={isCommissioner}
+          suggestedPrompt={current.suggestedPrompt}
         />
       ) : (
         isCommissioner && <SeasonSetup leagueId={league.id} membersNeeded={needed} />
