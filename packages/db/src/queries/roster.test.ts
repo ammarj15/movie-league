@@ -132,10 +132,10 @@ describe('getJoinTarget', () => {
     expect((await getJoinTarget(harness.db, code, grace))?.alreadyActiveMember).toBe(false)
   })
 
-  it('reports no season in progress, which is all it can report before M4', async () => {
-    // `seasons` does not exist yet. M4 replaces the body of isSeasonInProgress and this
-    // expectation changes with it -- it is pinned here so the swap cannot be silent.
-    expect((await getJoinTarget(harness.db, code, grace))?.seasonInProgress).toBe(false)
+  it('leaves the season question to its own seam', async () => {
+    // getJoinTarget answers only what the database can answer. Whether a season is
+    // under way is asked separately by each route, which is what lets a route test
+    // drive the locked-roster case before `seasons` exists. M4 replaces one body.
     expect(await isSeasonInProgress(harness.db, leagueId)).toBe(false)
   })
 })

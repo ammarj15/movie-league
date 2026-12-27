@@ -34,13 +34,17 @@ export interface JoinTarget {
   readonly league: LeagueRow
   readonly activeMembers: number
   readonly alreadyActiveMember: boolean
-  readonly seasonInProgress: boolean
 }
 
 /**
- * Everything `canJoinLeague` needs, from a code and a caller. Null when no league holds
- * the code -- including when it held it until a rotation a moment ago, which is exactly
- * what rotation is for.
+ * What `canJoinLeague` needs that only a database can answer, from a code and a caller.
+ * Null when no league holds the code -- including when it held it until a rotation a
+ * moment ago, which is exactly what rotation is for.
+ *
+ * `seasonInProgress` is deliberately not folded in. Every route asks `isSeasonInProgress`
+ * for itself, so there is one seam rather than one seam plus a field that quietly closed
+ * over it -- which is what lets a test drive the locked-roster case through the real
+ * route before `seasons` exists.
  */
 export async function getJoinTarget(
   db: Db,
@@ -71,7 +75,6 @@ export async function getJoinTarget(
     league,
     activeMembers: tally?.activeMembers ?? 0,
     alreadyActiveMember: mine !== undefined,
-    seasonInProgress: await isSeasonInProgress(db, league.id),
   }
 }
 
