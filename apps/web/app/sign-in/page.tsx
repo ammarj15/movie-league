@@ -3,11 +3,12 @@
 import { useRouter } from 'next/navigation'
 import { useState } from 'react'
 import { displayNameMaxLength } from '@movie-league/core'
+import { otpMaxLength, otpMinLength } from '@/lib/otp'
 
 type Step = 'email' | 'code' | 'name'
 
 /**
- * Email, then a 6-digit code, then -- on a first sign-in only -- a display name.
+ * Email, then the code from the email, then -- on a first sign-in only -- a display name.
  *
  * One component rather than three routes: the three steps share the email address and
  * the pending state, and a half-finished sign-in is not something anyone should be able
@@ -85,15 +86,15 @@ export default function SignInPage() {
       {step === 'code' && (
         <Form onSubmit={verifyCode} busy={busy} label="Sign in">
           <Field
-            label="6-digit code"
+            label="Sign-in code"
             type="text"
             name="code"
             // Brings up the number pad on a phone without rejecting a pasted code the
             // way type="number" does.
             inputMode="numeric"
             autoComplete="one-time-code"
-            pattern="\d{6}"
-            maxLength={6}
+            pattern={`\\d{${otpMinLength},${otpMaxLength}}`}
+            maxLength={otpMaxLength}
             value={code}
             onChange={setCode}
             required
@@ -134,7 +135,7 @@ export default function SignInPage() {
 
 const prompts: Record<Step, string> = {
   email: 'Sign in with a code sent to your email.',
-  code: 'Check your email and enter the 6-digit code.',
+  code: 'Check your email and enter the code.',
   name: 'What should the league call you?',
 }
 

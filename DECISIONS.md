@@ -558,3 +558,21 @@ and that test fails against the old route.
 (`auth.users.confirmation_token`), after two correct codes were rejected.
 **Fix:** try `'email'`, then `'signup'`. A rejected attempt does not consume the token, so
 the cost is one extra round trip on a first sign-in only.
+
+### Hardcoded the sign-in code at 6 digits
+**Wrong because:** Supabase lets a project choose any OTP length from 6 to 10, in a
+dashboard setting no one reading the code can see. SPEC.md says 6 and 6 is the default, so
+6 went into the API's regex, the input's `maxLength`, its `pattern`, and three labels. The
+project was configured for 8. Every real code was rejected before Supabase ever saw it,
+and the input would not let an 8-digit code be typed in the first place — so it presented
+as "the code is wrong", which is the one explanation that was never true.
+**Found by the user**, reading the email. Three rounds of my own debugging had gone to
+SMTP, DNS and token types without once checking what the message actually contained.
+**Fix:** accept the whole 6–10 range. The length check exists only to reject rubbish
+before spending a network call; Supabase is the authority on whether a code is right and
+needs no help saying no. SETUP.md now names the setting and still recommends 6, to match
+SPEC.md.
+**The general lesson:** this is the fourth failure in one evening caused by a dashboard
+value the repository cannot see — key names, SMTP host, template choice, OTP length. Where
+a setting can vary, accept the range rather than pinning the default, and make the
+mismatch loud rather than fatal.
