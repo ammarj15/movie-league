@@ -77,9 +77,13 @@ export const memberStatus = pgEnum('member_status', ['active', 'departed'])
 
 /**
  * A departed member keeps their row so past-season standings stay attributable. They do
- * not count toward `max_members` or toward the 3 needed to start a season, and cannot
- * appear in a future season. Because the roster locks at round 1, `status` only ever
- * changes before round 1 or between seasons.
+ * not count toward `max_members` or toward the 3 needed to start a season.
+ *
+ * Departure is **not** permanent: given a current invite code and a free seat, they
+ * rejoin and this row is reactivated rather than duplicated -- the primary key is
+ * (league_id, user_id), so there is exactly one row per person per league, ever. See
+ * DECISIONS.md § "Departure is not permanent". Because the roster locks at round 1,
+ * `status` only ever changes before round 1 or between seasons.
  */
 export const leagueMembers = pgTable(
   'league_members',

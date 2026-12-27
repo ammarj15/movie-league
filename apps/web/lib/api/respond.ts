@@ -34,9 +34,10 @@ export const notFound = (): Response => json({ error: 'not_found' }, 404)
 
 /**
  * The request itself is wrong. `reason` defaults to a generic code and is worth setting
- * whenever a client has to *do* something specific about it -- the leave route's
- * `successor_required` is what tells the UI to open the successor picker rather than
- * just show the message.
+ * whenever a client might need to branch rather than just print the message -- the
+ * leave route's `successor_required` is the case. Nothing branches on it yet: the web
+ * UI keeps its picker visible and prints the message. It is there so a mobile client,
+ * or a later version of this one, does not have to match on English.
  */
 export const badRequest = (message: string, reason = 'invalid_request'): Response =>
   json({ error: reason, message }, 400)

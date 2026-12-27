@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { asUser, jsonRequest, params, read, state } from '../support/state'
 import { createTestDb, type TestDb } from '@movie-league/db/testing'
 import { createLeague, joinLeague, leagueMembers, leagues, profiles } from '@movie-league/db'
+import { inviteCodeAlphabet, inviteCodeLength } from '@movie-league/core'
 
 const seasonInProgress = vi.hoisted(() => ({ value: false }))
 
@@ -209,6 +210,31 @@ describe('POST /api/leagues/join', () => {
     expect(await activeMembers()).toEqual([ada])
   })
 
+  it('answers 409, not 500, when the last seat goes to someone else mid-request', async () => {
+    // The count and the insert are not one operation. This fills the league in the
+    // gap between them, so the route's own check passes and the capacity trigger is
+    // what refuses -- the branch DECISIONS.md claims "answers identically" and which
+    // nothing else reaches. Without the catch this is a 500.
+    await fill(grace, alan, edsger)
+    asUser(stranger)
+
+    const realJoin = joinLeague
+    const spy = vi
+      .spyOn(await import('@movie-league/db'), 'joinLeague')
+      .mockImplementationOnce(async (db, input) => {
+        await realJoin(db, { leagueId, userId: katherine })
+        return realJoin(db, input)
+      })
+
+    const response = await read(await join(code))
+
+    expect(spy).toHaveBeenCalled()
+    expect(response.status).toBe(409)
+    expect(response.body).toMatchObject({ error: 'league_full' })
+    expect(await activeMembers()).toHaveLength(5)
+    expect(await memberRow(stranger)).toBeNull()
+  })
+
   it('rejects a body that is not JSON with 400, not 500', async () => {
     asUser(grace)
 
@@ -237,7 +263,7 @@ describe('POST /api/leagues/:id/invite', () => {
 
     expect(response.status).toBe(200)
     const { league } = response.body as { league: { inviteCode: string } }
-    expect(league.inviteCode).toMatch(/^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{6}$/)
+    expect(league.inviteCode).toMatch(new RegExp(`^[${inviteCodeAlphabet}]{${inviteCodeLength}}$`))
     expect(league.inviteCode).not.toBe(code)
   })
 
@@ -387,11 +413,6 @@ describe('POST /api/leagues/:id/transfer', () => {
     expect(response.body).toMatchObject({ league: { myRole: 'member' } })
   })
 
-  it('leaves the outgoing commissioner in the league', async () => {
-    await transfer(grace)
-    expect(await memberRow(ada)).toMatchObject({ status: 'active' })
-  })
-
   it('answers 403 to a member who is not the commissioner', async () => {
     asUser(grace)
     expect((await read(await transfer(ada))).status).toBe(403)
@@ -468,6 +489,12 @@ describe('DELETE /api/leagues/:id/members/me', () => {
     expect((await leagueRow())?.commissionerId).toBe(grace)
     expect(await memberRow(grace)).toMatchObject({ role: 'commissioner', status: 'active' })
     expect(await memberRow(ada)).toMatchObject({ role: 'member', status: 'departed' })
+
+    // No league body. The caller stopped being a member one statement ago, and the
+    // only league view available to build is the successor's -- which would report
+    // `myRole: 'commissioner'` to someone who just gave the role away.
+    expect(response.body).toEqual({ deleted: false })
+    expect(response.raw).not.toContain('Thursday')
   })
 
   it('deletes the league when the commissioner is its only member', async () => {
@@ -496,6 +523,36 @@ describe('DELETE /api/leagues/:id/members/me', () => {
 
     expect((await read(await leave({ successorId: stranger }))).status).toBe(400)
     expect(await memberRow(ada)).toMatchObject({ status: 'active' })
+  })
+
+  it('never deletes the league of a sole commissioner who named someone', async () => {
+    // The destructive case. `uuidField` answers null for "absent" and for "present
+    // but not a uuid" alike, so a typo in successorId used to collapse to "named
+    // nobody" -- and for a commissioner with no other members, naming nobody means
+    // delete the league. A request that asked for a hand-over must never be read as
+    // a request to destroy the thing.
+    for (const successorId of ['nope', '', 42, null, 'not-a-uuid-at-all']) {
+      const response = await read(await leave({ successorId }))
+
+      expect(response.status, JSON.stringify(successorId)).toBe(400)
+      expect(await harness.db.select().from(leagues)).toHaveLength(1)
+    }
+  })
+
+  it('still deletes the league when a sole commissioner names nobody at all', async () => {
+    // The distinction the case above turns on: an absent field is a real "I am the
+    // only one here", a malformed one is a mistake.
+    expect((await read(await leave({}))).status).toBe(200)
+    expect(await harness.db.select().from(leagues)).toHaveLength(0)
+  })
+
+  it('rejects a malformed successor rather than reading it as none', async () => {
+    await fill(grace)
+
+    const response = await read(await leave({ successorId: 'nope' }))
+
+    expect(response.status).toBe(400)
+    expect(await memberRow(ada)).toMatchObject({ status: 'active', role: 'commissioner' })
   })
 
   it('refuses naming yourself', async () => {

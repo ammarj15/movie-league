@@ -1,11 +1,4 @@
-import { canJoinLeague, LeagueError, validateInviteCode } from '@movie-league/core'
-import {
-  getJoinTarget,
-  isConstraintViolation,
-  isSeasonInProgress,
-  joinLeague,
-  leagueCapacityConstraint,
-} from '@movie-league/db'
+import { isConstraintViolation, joinLeague, leagueCapacityConstraint } from '@movie-league/db'
 import { getSessionUserId } from '@/lib/auth'
 import { getDb } from '@/lib/db'
 import {
@@ -18,14 +11,15 @@ import {
   stringField,
   unauthorized,
 } from '@/lib/api/respond'
+import { joinRefusalMessage, resolveJoin } from '@/lib/api/join'
 import { freshLeague } from '@/lib/api/roster'
 
 /**
  * Redeem an invite code.
  *
- * A code that is the wrong shape gets the same 404 as a well-formed code no league
- * holds. Answering 400 for one and 404 for the other would tell someone working
- * through guesses which of them were worth making.
+ * What the code means is worked out by `resolveJoin`, shared with the `/join/<code>`
+ * page so the confirmation someone sees and the answer they get on pressing the
+ * button cannot disagree.
  */
 export async function POST(request: Request): Promise<Response> {
   const userId = await getSessionUserId()
@@ -37,46 +31,33 @@ export async function POST(request: Request): Promise<Response> {
   const raw = stringField(body, 'inviteCode')
   if (raw === null) return badRequest('inviteCode is required')
 
-  let inviteCode: string
-  try {
-    inviteCode = validateInviteCode(raw)
-  } catch (error) {
-    if (error instanceof LeagueError) return notFound()
-    throw error
+  const view = await resolveJoin(raw, userId)
+
+  // A code of the wrong shape and a code no league holds get the same answer, so the
+  // pair cannot be used to find out which guesses were well formed.
+  if (view.state === 'unknown_code') return notFound()
+
+  if (view.state === 'already_member') {
+    return ok({ league: await freshLeague(view.league.id, userId) })
   }
 
-  const db = getDb()
-  const target = await getJoinTarget(db, inviteCode, userId)
-  if (!target) return notFound()
-
-  const decision = canJoinLeague({
-    activeMembers: target.activeMembers,
-    maxMembers: target.league.maxMembers,
-    seasonInProgress: await isSeasonInProgress(db, target.league.id),
-    alreadyActiveMember: target.alreadyActiveMember,
-  })
-
-  if (decision.outcome === 'already_member') {
-    return ok({ league: await freshLeague(target.league.id, userId) })
-  }
-
-  if (decision.outcome === 'refused') {
-    return decision.reason === 'full'
-      ? conflict('league_full', 'This league is full.')
-      : conflict('season_underway', 'This league has a season under way, so its roster is locked.')
+  if (view.state === 'refused') {
+    const code = view.reason === 'full' ? 'league_full' : 'season_underway'
+    return conflict(code, joinRefusalMessage(view.reason))
   }
 
   try {
-    await joinLeague(db, { leagueId: target.league.id, userId })
+    await joinLeague(getDb(), { leagueId: view.league.id, userId })
   } catch (error) {
-    // The count above and the insert are not one operation, so the last seat can go to
-    // someone else in between. The trigger is what actually holds the cap; this turns
-    // its rejection into the same answer the check above would have given.
+    // The count behind `resolveJoin` and this insert are not one operation, so the
+    // last seat can go to someone else in between. The trigger is what actually holds
+    // the cap; this turns its rejection into the answer the check would have given,
+    // so a lost race is indistinguishable from arriving at a full league.
     if (isConstraintViolation(error, leagueCapacityConstraint)) {
-      return conflict('league_full', 'This league is full.')
+      return conflict('league_full', joinRefusalMessage('full'))
     }
     throw error
   }
 
-  return created({ league: await freshLeague(target.league.id, userId) })
+  return created({ league: await freshLeague(view.league.id, userId) })
 }

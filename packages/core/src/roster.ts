@@ -133,6 +133,30 @@ export function canKickMember(input: KickInput): Permission<KickRefusal> {
   return allowed
 }
 
+export interface RotateInput {
+  readonly actorIsCommissioner: boolean
+  readonly seasonInProgress: boolean
+}
+
+export type RotateRefusal = 'not_commissioner'
+
+/**
+ * Issuing a new invite code, which retires whatever link has been forwarded around.
+ *
+ * **Deliberately allowed mid-season**, unlike every other power here -- which is why
+ * this exists as a predicate rather than an `if` in the route. Rotation cannot admit
+ * anyone while `canJoinLeague` is refusing every join outright, so the roster lock has
+ * nothing to protect against; taking the power away would only stop a commissioner
+ * acting on a link they believe has leaked. `seasonInProgress` is accepted and ignored
+ * so that the decision is visible here, and so a future change of mind has one place to
+ * make it. See DECISIONS.md.
+ */
+export function canRotateInviteCode(input: RotateInput): Permission<RotateRefusal> {
+  if (!input.actorIsCommissioner) return refuse('not_commissioner')
+
+  return allowed
+}
+
 export interface TransferInput {
   readonly actorIsCommissioner: boolean
   readonly successorIsActiveMember: boolean

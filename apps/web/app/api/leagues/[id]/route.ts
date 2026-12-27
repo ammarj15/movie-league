@@ -1,28 +1,24 @@
-import { getLeagueForMember } from '@movie-league/db'
-import { getSessionUserId } from '@/lib/auth'
-import { getDb } from '@/lib/db'
-import { isUuid, notFound, ok, unauthorized } from '@/lib/api/respond'
+import { ok } from '@/lib/api/respond'
+import { resolveRoster } from '@/lib/api/roster'
 import { serialiseLeagueDetail } from '@/lib/api/leagues'
 
 /**
  * **A strict subset of SPEC.md's contract for this route.** SPEC § API outline specifies
- * "league detail + current round + standings"; M1 returns detail only, because `seasons`
+ * "league detail + current round + standings"; M3 returns detail only, because `seasons`
  * and `rounds` do not exist until M4. M4 adds the other two here rather than adding a
- * second endpoint.
+ * second endpoint — and `resolveRoster` already resolves the season state it will need.
  */
 interface Context {
   params: Promise<{ id: string }>
 }
 
 export async function GET(_request: Request, context: Context): Promise<Response> {
-  const userId = await getSessionUserId()
-  if (!userId) return unauthorized()
-
   const { id } = await context.params
-  if (!isUuid(id)) return notFound()
 
-  const league = await getLeagueForMember(getDb(), id, userId)
-  if (!league) return notFound()
+  // Session, uuid shape and membership in one place, so the 404-not-403 rule is the
+  // same function every route in this group calls rather than a habit each repeats.
+  const resolved = await resolveRoster(id)
+  if (!resolved.ok) return resolved.response
 
-  return ok({ league: serialiseLeagueDetail(league) })
+  return ok({ league: serialiseLeagueDetail(resolved.context.league) })
 }

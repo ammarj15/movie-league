@@ -1,9 +1,7 @@
 import Link from 'next/link'
 import { redirect } from 'next/navigation'
-import { canJoinLeague, LeagueError, validateInviteCode } from '@movie-league/core'
-import { getJoinTarget, isSeasonInProgress } from '@movie-league/db'
 import { getSessionUserId } from '@/lib/auth'
-import { getDb } from '@/lib/db'
+import { joinRefusalMessage, resolveJoin } from '@/lib/api/join'
 import { JoinButton } from './join-button'
 
 /**
@@ -11,9 +9,14 @@ import { JoinButton } from './join-button'
  *
  * Signed out, it sends you to sign in and brings you back here afterwards, which is
  * the whole reason `next` exists. Signed in, it shows what you are about to join
- * before you join it -- the league's name is not a secret from someone holding its
+ * before you join it — the league's name is not a secret from someone holding its
  * code, and a confirmation step is what stops a forwarded link joining a group by
  * accident.
+ *
+ * What to show is decided by `resolveJoin`, shared with `POST /api/leagues/join` so
+ * the two cannot disagree about whether a code works. Note `code` is **not** decoded
+ * here: Next has already percent-decoded the segment, and decoding again turned
+ * `/join/%25` into a 500.
  */
 export default async function JoinByCodePage({ params }: { params: Promise<{ code: string }> }) {
   const { code } = await params
@@ -21,45 +24,27 @@ export default async function JoinByCodePage({ params }: { params: Promise<{ cod
   const userId = await getSessionUserId()
   if (!userId) redirect(`/sign-in?next=/join/${encodeURIComponent(code)}`)
 
-  let inviteCode: string
-  try {
-    inviteCode = validateInviteCode(decodeURIComponent(code))
-  } catch (error) {
-    if (error instanceof LeagueError) return <NoSuchCode />
-    throw error
-  }
+  const view = await resolveJoin(code, userId)
 
-  const db = getDb()
-  const target = await getJoinTarget(db, inviteCode, userId)
-  if (!target) return <NoSuchCode />
-
-  const decision = canJoinLeague({
-    activeMembers: target.activeMembers,
-    maxMembers: target.league.maxMembers,
-    seasonInProgress: await isSeasonInProgress(db, target.league.id),
-    alreadyActiveMember: target.alreadyActiveMember,
-  })
-
-  // Nothing to confirm -- they are already in. Straight to the league.
-  if (decision.outcome === 'already_member') redirect(`/leagues/${target.league.id}`)
+  if (view.state === 'unknown_code') return <NoSuchCode />
+  // Nothing to confirm — they are already in. Straight to the league.
+  if (view.state === 'already_member') redirect(`/leagues/${view.league.id}`)
 
   return (
     <Shell>
       <div>
         <p className="text-sm opacity-70">You have been invited to</p>
-        <h1 className="mt-1 text-2xl font-semibold tracking-tight">{target.league.name}</h1>
+        <h1 className="mt-1 text-2xl font-semibold tracking-tight">{view.league.name}</h1>
         <p className="mt-1 text-sm opacity-70 tabular-nums">
-          {target.activeMembers} of {target.league.maxMembers} members
+          {view.league.activeMembers} of {view.league.maxMembers} members
         </p>
       </div>
 
-      {decision.outcome === 'join' ? (
-        <JoinButton inviteCode={inviteCode} />
+      {view.state === 'can_join' ? (
+        <JoinButton inviteCode={view.inviteCode} />
       ) : (
         <p role="alert" className="text-sm text-red-600 dark:text-red-400">
-          {decision.reason === 'full'
-            ? 'This league is full. Ask the commissioner to make room, or start your own.'
-            : 'This league has a season under way, so nobody new can join until it ends.'}
+          {joinRefusalMessage(view.reason)}
         </p>
       )}
 

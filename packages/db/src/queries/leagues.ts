@@ -149,12 +149,3 @@ export async function getLeagueForMember(
     members,
   }
 }
-
-/** Used by the join flow at M3; here because the unique index on it is M1's to prove. */
-export async function findLeagueByInviteCode(
-  db: Db,
-  inviteCode: string,
-): Promise<LeagueRow | null> {
-  const [row] = await db.select().from(leagues).where(eq(leagues.inviteCode, inviteCode)).limit(1)
-  return row ?? null
-}

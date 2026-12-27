@@ -5,6 +5,7 @@ import {
   canCommissionerLeave,
   canJoinLeague,
   canKickMember,
+  canRotateInviteCode,
   canTransferCommissioner,
   normaliseInviteCode,
   rosterIsOpen,
@@ -244,6 +245,38 @@ describe('kicking a member', () => {
         }
       }
     }
+  })
+})
+
+describe('rotating the invite code', () => {
+  it('is the commissioner and nobody else', () => {
+    expect(canRotateInviteCode({ actorIsCommissioner: true, seasonInProgress: false })).toEqual({
+      ok: true,
+    })
+    expect(canRotateInviteCode({ actorIsCommissioner: false, seasonInProgress: false })).toEqual({
+      ok: false,
+      reason: 'not_commissioner',
+    })
+  })
+
+  it('is allowed mid-season, alone among the roster powers', () => {
+    // Not an oversight. A new code cannot admit anyone while canJoinLeague refuses
+    // every join outright, so there is nothing for the roster lock to protect -- and
+    // a commissioner who thinks a link has leaked should still be able to kill it.
+    expect(canRotateInviteCode({ actorIsCommissioner: true, seasonInProgress: true })).toEqual({
+      ok: true,
+    })
+
+    // Stated as a contrast, so a change to the rule breaks this pair and not just one
+    // assertion hidden among the others.
+    expect(
+      canKickMember({
+        actorIsCommissioner: true,
+        targetIsActiveMember: true,
+        targetIsActor: false,
+        seasonInProgress: true,
+      }).ok,
+    ).toBe(false)
   })
 })
 

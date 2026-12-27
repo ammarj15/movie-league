@@ -562,7 +562,41 @@ regeneration does not quietly drop it.
 
 ---
 
+### Any member can hand out the invite code
+**Chosen:** `GET /api/leagues/:id` returns `inviteCode` to every active member (M1), and
+M3's invite panel puts a Copy button next to it for all of them. Only the commissioner can
+*rotate* it, and only they can kick.
+**Alternatives:** Show the code to the commissioner alone, so admission and removal are both
+theirs.
+**Why:** Admission is already bounded by the two things that matter — the cap of 5, and the
+roster lock at round 1. The worst a member can do is fill a seat the commissioner would have
+filled, in a group of people who all know each other, and the commissioner can rotate the
+code and kick the arrival. Making invitation exclusive would mean the commissioner has to be
+present for every join, which is the friction the invite link exists to remove.
+**Worth stating plainly** because it is a real asymmetry with "only the commissioner ends a
+membership": getting *in* is anyone's to offer, getting *out* is the commissioner's alone.
+That is deliberate, and it is the shape most group chats already have.
+**Cost:** A member who forwards a link to the wrong person can seat them. Recoverable — the
+commissioner kicks and rotates — but recovery is manual.
+
 ## Things we got wrong
+
+### Treated an applied migration as editable
+**What happened:** M3 edited `0002_league_capacity.sql` after it had been applied to the live
+project — a clearer exception message — on the assumption that drizzle would notice the file
+had changed and re-run it. It does not. `drizzle-orm/pg-core/dialect.js` decides what to
+apply with `Number(lastDbMigration.created_at) < migration.folderMillis`: it compares the
+journal's `when` against the newest applied `created_at`, and **stores a hash it never
+compares**. The edit was a no-op on the live project and would have taken effect only on a
+fresh database.
+**How it was caught:** by re-running `pnpm db:migrate` and then asking the live database what
+the trigger actually said. It still printed the old message — the file and the deployed
+function had silently diverged, which is worse than the cosmetic wording the edit was fixing.
+**Fixed by:** reverting the file to exactly what was applied and marking it DO NOT EDIT, with
+the reason stated in the file rather than only here.
+**The rule:** an applied migration is immutable. Changes go in a new migration, including
+changes that look purely cosmetic — a `CREATE OR REPLACE FUNCTION` body is not cosmetic, it
+is the thing running in production.
 
 ### Claimed skipping was strictly dominated by ranking last
 **Wrong because:** that only holds for a *full* ballot. On a partial ballot, "last place" is

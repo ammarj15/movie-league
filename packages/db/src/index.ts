@@ -14,7 +14,6 @@ export {
 } from './schema'
 export {
   createLeague,
-  findLeagueByInviteCode,
   getLeagueForMember,
   listLeaguesForUser,
   type LeagueDetail,

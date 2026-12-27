@@ -8,7 +8,13 @@
  */
 
 import { formatInviteCode, inviteCodeBytesNeeded } from '@movie-league/core'
-import { getLeagueForMember, isSeasonInProgress, type LeagueDetail } from '@movie-league/db'
+import {
+  getLeagueForMember,
+  inviteCodeUniqueConstraint,
+  isConstraintViolation,
+  isSeasonInProgress,
+  type LeagueDetail,
+} from '@movie-league/db'
 import { getSessionUserId } from '@/lib/auth'
 import { getDb } from '@/lib/db'
 import { isUuid, notFound, unauthorized } from '@/lib/api/respond'
@@ -70,5 +76,31 @@ export async function freshLeague(leagueId: string, userId: string) {
 }
 
 /** Cryptographic bytes from the platform; core turns them into a code. */
-export const newInviteCode = (): string =>
+const newInviteCode = (): string =>
   formatInviteCode(crypto.getRandomValues(new Uint8Array(inviteCodeBytesNeeded)))
+
+/**
+ * At 32^6 codes a collision will not happen, but the unique index exists precisely so
+ * it does not have to be relied on, and an unhandled one would be a 500 on a valid
+ * request. Retried rather than caught once: a second collision is exactly as unlikely
+ * as the first.
+ *
+ * Shared by creating a league and rotating its code -- the two places that mint one.
+ * Returns false when every attempt collided, which the caller answers 503, because the
+ * request was fine and retrying later is the right response.
+ */
+const codeAttempts = 5
+
+export async function withFreshInviteCode<T>(
+  write: (inviteCode: string) => Promise<T>,
+): Promise<T | null> {
+  for (let attempt = 0; attempt < codeAttempts; attempt += 1) {
+    try {
+      return await write(newInviteCode())
+    } catch (error) {
+      if (!isConstraintViolation(error, inviteCodeUniqueConstraint)) throw error
+    }
+  }
+
+  return null
+}

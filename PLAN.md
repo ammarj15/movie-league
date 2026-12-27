@@ -156,6 +156,29 @@ One bug the live run found, which no test could have: the league page read
 `you are the {myRole}`, rendering "you are the member". M1 never produced a non-commissioner,
 so the wording had never been seen.
 
+**The pre-review subagent found two more, both real, both now fixed with tests that fail
+against the old code:**
+
+- **A typo deleted a league.** `uuidField` answered `null` for "absent" and for "present but
+  not a user id" alike, so `{"successorId": "nope"}` from a commissioner with no other
+  members collapsed to "named nobody" — which means *delete the league*. Core guarded the
+  case; the route defeated the guard before core ever saw it. Only a field that is absent
+  entirely now counts as naming nobody.
+- **A crafted invite link returned a 500.** Next has already percent-decoded a dynamic
+  segment, and the page decoded it again: `/join/%25` threw a `URIError` that was not a
+  `LeagueError`, so it was rethrown. `/join/%2541` silently became `A`.
+
+That second one existed because the page had no tests at all. Both the page and the join
+route now go through one tested `resolveJoin`, so the confirmation someone sees and the
+answer they get on pressing the button cannot disagree. `lib/client/api.ts` gained tests too.
+
+Also from the review: the capacity race-catch is now actually exercised (it was asserted
+in two documents and reached by no test); rotation's "allowed mid-season" is a predicate in
+core rather than an `if` and a comment in a handler; `schema.ts` no longer carries the
+pre-amendment "cannot appear in a future season"; the leave response no longer hands the
+departing commissioner the successor's view of the league; and the invite-code retry is one
+helper instead of two copies. Final count 385 tests.
+
 **Noted, not fixed:** a burst of concurrent page loads queued behind the deliberate `max: 1`
 connection pool until Supabase's statement timeout cancelled a query. Self-inflicted by the
 screenshot harness, and `max: 1` is M1's considered choice for serverless — but it is worth

@@ -2,7 +2,7 @@ import { canCommissionerLeave } from '@movie-league/core'
 import { commissionerLeave, deleteLeague } from '@movie-league/db'
 import { getDb } from '@/lib/db'
 import { badRequest, conflict, forbidden, ok, readJsonBody, uuidField } from '@/lib/api/respond'
-import { freshLeague, isActiveMember, resolveRoster } from '@/lib/api/roster'
+import { isActiveMember, resolveRoster } from '@/lib/api/roster'
 
 interface Context {
   params: Promise<{ id: string }>
@@ -28,7 +28,21 @@ export async function DELETE(request: Request, context: Context): Promise<Respon
   const { league, userId, seasonInProgress, actorIsCommissioner } = resolved.context
 
   const body = await readJsonBody(request)
-  const successorId = body === null ? null : uuidField(body, 'successorId')
+
+  // "Absent" and "present but unusable" must not collapse into the same value. They
+  // did, and the consequence was severe: for a commissioner with no other members,
+  // naming nobody means *delete the league*, so a typo in successorId was read as a
+  // request to destroy it.
+  //
+  // Only a field that is not there at all counts as "there is nobody to name". An
+  // explicit null is a client that tried to name someone and came up empty, which is
+  // a mistake to report rather than a decision to act on.
+  const names = body !== null && 'successorId' in body
+  const successorId = names ? uuidField(body, 'successorId') : null
+
+  if (names && successorId === null) {
+    return badRequest('successorId must be the user id of a member.')
+  }
 
   const decision = canCommissionerLeave({
     actorIsCommissioner,
@@ -76,8 +90,9 @@ export async function DELETE(request: Request, context: Context): Promise<Respon
 
   await commissionerLeave(getDb(), { leagueId: league.id, userId, successorId })
 
-  // Read as the successor, not as the caller. The departing commissioner is no longer
-  // an active member, so `getLeagueForMember` now answers them exactly as it answers a
-  // stranger -- which is correct, and would make a read as themselves throw.
-  return ok({ deleted: false, league: await freshLeague(league.id, successorId) })
+  // No league body. The caller stopped being an active member one statement ago, so
+  // the only view available to build is the successor's -- which would report
+  // `myRole: 'commissioner'` and the roster and the invite code to someone who has
+  // just left. The status and `deleted` say everything the caller needs.
+  return ok({ deleted: false })
 }

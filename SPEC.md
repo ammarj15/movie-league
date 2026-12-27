@@ -856,6 +856,7 @@ row: a round extending again, the daily nudge for a missing prompt, and — easy
 | Commissioner leaves before round 1 or between seasons | They must name a successor; the UI prompts for one and the API rejects the request without one, so a league can never be left ownerless. If they were the only member, the league is deleted. |
 | Commissioner wants to hand over deliberately | `POST /api/leagues/:id/transfer`, same windows as leaving. Never mid-season. |
 | An ordinary member wants to leave | Not supported. Ask the commissioner to remove them. |
+| A member shares the invite code themselves | Allowed — every member can see and copy it. Only the commissioner can rotate it or kick the arrival. See DECISIONS.md. |
 | A kicked member is given the invite code again | They rejoin, if there is room and no season is running. Their row is reactivated as an ordinary member. |
 | Someone joins the last seat twice over | The second is rejected. Capacity is a database trigger that locks the league row, so two simultaneous redemptions cannot both succeed. |
 | Someone tries to join a full league | Rejected with a clear message. |
