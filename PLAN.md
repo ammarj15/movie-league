@@ -41,15 +41,34 @@ league page. Integration test proving a second signed-in user gets **404** (not 
 that league. `psql` output showing RLS enabled and zero policies on all three tables, plus
 a query from the anon key returning no rows.
 
-**Status:** code and tests complete; `pnpm verify` green at 226 tests, and `next build`
-reports `ƒ Proxy (Middleware)`. Migrations applied to the live project. RLS proven twice:
-automatically against PGlite (`relrowsecurity` on all three tables, zero rows in
-`pg_policies`, and a granted role still reading nothing), and against the live project,
-where the publishable key now returns `401 permission denied` rather than an empty array —
-see DECISIONS.md on revoking Supabase's default client grants. A server-side round trip
-(create profile, create league, read it back as commissioner) ran against the real
-database. **Outstanding:** deployed sign-in and the league-page screenshot on the Vercel
-URL.
+**Status: DONE.** Verified end to end on the deployed URL.
+
+- `pnpm verify` green at 236 tests; CI green on PRs #4, #5 and #6.
+- `next build` reports `ƒ Proxy (Middleware)`, so Next 16 picked up the
+  `middleware.ts` → `proxy.ts` rename. No secret, connection string or database driver
+  appears in the client bundle.
+- Migrations applied to the live project. RLS proven twice: against PGlite
+  (`relrowsecurity` on all three tables, zero rows in `pg_policies`, and a role holding an
+  explicit `SELECT` grant still reading nothing), and against the live project, where the
+  publishable key gets `401 permission denied` after revoking Supabase's default client
+  grants.
+- **Real sign-in on the deployed URL**: code by email → session → profile row whose id
+  matches `auth.users`. League created through the UI: `Thursday Film Club`,
+  `America/New_York` taken from the browser, invite code `4QKQ9R` matching the core
+  alphabet, commissioner member row written in the same transaction.
+- Screenshots at 375px and desktop for sign-in, the league list and the league page.
+- 404 rule proven against live data: a non-member and a missing league both return `null`
+  from `getLeagueForMember`, byte-identical, and a non-member's league list is empty.
+
+Three bugs only the live run could find, each fixed with a test that fails against the old
+code: the first-ever sign-in verified with the wrong OTP token type (PR #5), the sign-in
+code length hardcoded at 6 against a project configured for 8 (PR #6), and Supabase's
+default client grants left in place (PR #4).
+
+**Known gap for later:** Vercel Deployment Protection is on for production, so the app is
+reachable only by the Vercel account owner. It must come off before M3 invites anyone.
+
+
 Scope notes. `/leagues` (list + create form) is a third page, since a league cannot be
 created through the UI without a form. Three steps of SPEC.md's "Create a league" flow are
 deliberately not in M1, each recorded in DECISIONS.md: season length and drop-lowest
