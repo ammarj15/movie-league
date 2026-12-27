@@ -15,6 +15,11 @@ vi.mock('@/lib/db', async () => {
   return { getDb: () => state.db }
 })
 
+vi.mock('@/lib/clock', async () => {
+  const { state } = await import('./state')
+  return { getClock: () => state.clock, now: () => state.clock.now() }
+})
+
 vi.mock('@/lib/auth', async () => {
   const { state } = await import('./state')
   return { getSessionUserId: () => Promise.resolve(state.userId) }

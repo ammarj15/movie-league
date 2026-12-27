@@ -410,6 +410,28 @@ export async function cancelRound(
   })
 }
 
+/**
+ * One round and the league it belongs to, in a single query.
+ *
+ * The league id is reached *through* the round so a route can check membership before
+ * reading anything else back -- and so a round id from another league cannot be used to
+ * act on this one. Returning the pair from here rather than joining in the app is what
+ * keeps `apps/web` free of drizzle: CLAUDE.md puts all data access behind this package.
+ */
+export async function getRoundWithLeague(
+  db: Db,
+  roundId: string,
+): Promise<{ round: RoundRow; leagueId: string } | null> {
+  const [found] = await db
+    .select({ round: rounds, leagueId: seasons.leagueId })
+    .from(rounds)
+    .innerJoin(seasons, eq(rounds.seasonId, seasons.id))
+    .where(eq(rounds.id, roundId))
+    .limit(1)
+
+  return found ?? null
+}
+
 /** Every round of a season in play order. The league page lists them. */
 export async function listRounds(db: Db, seasonId: string): Promise<RoundRow[]> {
   return db.select().from(rounds).where(eq(rounds.seasonId, seasonId)).orderBy(asc(rounds.index))

@@ -7,20 +7,35 @@
  * order to get wrong.
  */
 
+import { mutableClock, type MutableClock } from '@movie-league/core'
 import type { Db } from '@movie-league/db'
+
+/**
+ * The clock starts on a fixed instant rather than the real one, so a test that forgets
+ * to set it still runs against a date that cannot drift. 2027-01-04 is a Monday, which
+ * is when the fixtures in packages/core open their round 1.
+ */
+export const testClockStart = new Date('2027-01-04T14:00:00Z')
 
 export const state: {
   db: Db
   userId: string | null
+  clock: MutableClock
   auth: { signInWithOtp: unknown; verifyOtp: unknown }
 } = {
   db: null as unknown as Db,
   userId: null,
+  clock: mutableClock(testClockStart),
   auth: { signInWithOtp: null, verifyOtp: null },
 }
 
 export const asUser = (userId: string | null) => {
   state.userId = userId
+}
+
+/** Move the clock the routes read. A fresh one per call, so tests cannot rewind. */
+export const atTime = (instant: Date) => {
+  state.clock = mutableClock(instant)
 }
 
 /** A request with a JSON body, the only shape any M1 route accepts. */

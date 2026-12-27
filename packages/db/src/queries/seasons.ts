@@ -136,6 +136,17 @@ export async function startSeason(db: Db, input: StartSeasonInput): Promise<Star
   })
 }
 
+/** Which league a season belongs to, for a route that was given only the season id. */
+export async function getSeasonLeagueId(db: Db, seasonId: string): Promise<string | null> {
+  const [season] = await db
+    .select({ leagueId: seasons.leagueId })
+    .from(seasons)
+    .where(eq(seasons.id, seasonId))
+    .limit(1)
+
+  return season?.leagueId ?? null
+}
+
 /** The league's running season, if it has one. */
 export async function getRunningSeason(db: Db, leagueId: string): Promise<SeasonRow | null> {
   const [season] = await db

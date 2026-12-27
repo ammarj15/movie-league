@@ -42,6 +42,7 @@ export {
 } from './queries/roster'
 export {
   getRunningSeason,
+  getSeasonLeagueId,
   isSeasonInProgress,
   SeasonError,
   startSeason,
@@ -53,6 +54,7 @@ export {
   cancelRound,
   countCountingRounds,
   extendDeadline,
+  getRoundWithLeague,
   getSubmissionTimes,
   listRounds,
   resolveCurrentRound,
