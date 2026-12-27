@@ -666,6 +666,36 @@ A route that shipped now would either contradict SPEC for that phase or drag hal
 **Cost:** a commissioner cannot end a season early for one more milestone. The same shape as M3
 leaving the roster rule in core with the seam elsewhere.
 
+### A phase ends when its work is done, and a ballot is final when submitted
+**Chosen:** `submitting` ends the moment every active member has submitted; `voting` ends the
+moment every eligible voter has balloted. A ballot cannot be edited after it is submitted.
+**Alternatives:** waiting out every clock (the original design); a per-member "I'm done"
+button; a commissioner button to advance the round by hand.
+**Why:** for a group of three to five friends, the deadline is a backstop against one person
+going quiet, not a schedule anyone wants to obey when the work is already finished. Waiting
+three days to reveal a lineup everybody has already picked for is pure dead time.
+
+The two halves depend on each other, which is the part worth keeping. "Everyone has voted" is
+only answerable if a ballot has a final state — while ballots stay editable, a half-finished
+ranking saved by autosave is indistinguishable from a considered one, and ending the round on
+that would publish results somebody was still working on. **Making ballots final is what makes
+automatic advancement safe**, and it is why the alternative of a separate "I'm done" button was
+dropped: with final ballots, submitting *is* the signal.
+**Cost, and it is real:** you cannot change your mind. A ballot submitted early cannot be
+revised after watching one more film, and a pick cannot be changed once the last member
+submits — the lineup is out. Both are accepted deliberately. SPEC.md § Vote step 3 (showing the
+exact skip cost before submitting) stops being a courtesy and becomes load-bearing, because it
+is the last thing a member sees before a decision they cannot take back.
+**The architectural note:** this introduces the only `min()` into a document otherwise built on
+`max()`. A *deadline* still only ever moves later. What ends early is the *phase*, because its
+condition is met — and because the condition is unanimous, nobody loses a window they still
+wanted. Keeping "the deadline passed" and "the work is done" as separate ideas is what stops
+this undermining the monotonicity the extension rules depend on.
+**It also changes the phase function's inputs**, which SPEC.md had enumerated as
+`(prompt presence, deadlines, submissions, now)`. Ballots and the active roster size join them.
+Both are rows the database already holds, so the phase stays pure and derived, and a missed
+scheduler run still changes nothing.
+
 ## Things we got wrong
 
 ### Treated an applied migration as editable

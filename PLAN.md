@@ -308,6 +308,10 @@ with no way to submit a film, and the tests say so rather than pretending otherw
 ## M5 — TMDB proxy and submissions
 
 - Server-only TMDB client; key never reaches the browser. Film data cached in `films`.
+- **Submissions close early** once every active member has submitted — SPEC.md § "A phase
+  ends when its work is done". `getSubmissionTimes` stops returning `[]` here, so this is
+  the milestone where the phase function first gets a real answer, and the early-close
+  condition arrives with it.
 - `GET /api/rounds/:id/search`, `PUT /api/rounds/:id/submission`.
 - Exact-duplicate block (in-round) and already-used block (league-wide, all seasons).
 - Overlap warning: shared director, top-billed actor, or TMDB collection — click-through.
@@ -334,19 +338,25 @@ the typed shape. Screenshots of the lineup and a film card, mobile and desktop.
 
 ## M7 — Voting
 
-- `PUT /api/rounds/:id/ballot`, idempotent, editable until the deadline.
+- `PUT /api/rounds/:id/ballot`. **Final on submission** — a second call is rejected, not an
+  update. SPEC.md § Vote and DECISIONS.md: this is what makes "everyone has voted"
+  answerable, and it is why the skip cost must be on screen before the button.
 - Ranking UI that works with touch as well as mouse.
 - Skips shown with their exact cost before submitting.
 - Rejects: ranking your own film, ranking a film from another round, duplicate ranks,
   voting without having submitted, voting after the deadline.
 
-**Verify:** Tests for each rejection. Screenshot of the ballot with the skip cost visible.
-Mobile screenshot proving the ranking interaction works by touch.
+**Verify:** Tests for each rejection, including a second `PUT` to the same ballot. Screenshot
+of the ballot with the skip cost visible. Mobile screenshot proving the ranking interaction
+works by touch.
 
 ---
 
 ## M8 — Finalisation, results, and the leaderboard
 
+- **Voting closes early** once every eligible voter has balloted, finalising the round and
+  opening the next one. The trigger belongs here rather than in M7 because it *is* a
+  finalisation — the last ballot and the scheduler tick are the same lazy path.
 - Finalisation materialises `round_results` **once**; re-running is a no-op. It is **lazy**:
   triggered by whichever comes first, the scheduler tick or the first request needing results.
   Both call the same row-locked function, so a missed tick delays no scoring or phase change —

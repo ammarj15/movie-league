@@ -69,7 +69,9 @@ a conservation check (points awarded must equal points received).
    round of this league (any season).
 3. App warns — click-through, not blocking — if the pick shares a director, top-billed
    actor, or TMDB collection with another submission this round.
-4. Member can change their pick freely until the submission deadline.
+4. Member can change their pick freely until submissions **close** — which may be earlier
+   than the deadline, because the round advances as soon as everyone has submitted. Once
+   the last member submits, the lineup is revealed and no pick can change.
 
 ### Watch
 1. Once submissions close, the full lineup is revealed — **films only, no names attached**.
@@ -85,7 +87,11 @@ a conservation check (points awarded must equal points received).
 1. Voting opens. Member drags their watched films into rank order.
 2. Films they never marked watched can still be ranked — doing so prompts for the reaction inline.
 3. Films left unranked are **skips**, and the member is shown the exact cost before submitting.
-4. Ballots are editable until the voting deadline.
+4. **A ballot is final the moment it is submitted.** There is no editing it afterwards, which
+   is what makes "everyone has voted" a question with an answer — see
+   [Early advancement](#a-phase-ends-when-its-work-is-done). It is also why step 3 is not a
+   courtesy: the skip cost is the last thing a member sees before a decision they cannot take
+   back, so it has to be in front of them, not in a help page.
 
 ### Results
 1. Voting closes. The round finalises.
@@ -106,7 +112,7 @@ N's voting closes. A league has at most one active round at any time.
                  └──────┬───────┘
                         ▼
                  ┌──────────────┐  ◄── auto-extends while submissions < 3
-                 │ submitting   │
+                 │ submitting   │  ──► ends EARLY once every member has submitted
                  └──────┬───────┘
                         ▼
                  ┌──────────────┐  lineup revealed, submitters hidden
@@ -114,7 +120,7 @@ N's voting closes. A league has at most one active round at any time.
                  └──────┬───────┘
                         ▼
                  ┌──────────────┐
-                 │   voting     │
+                 │   voting     │  ──► ends EARLY once every ballot is in
                  └──────┬───────┘
                         ▼
                  ┌──────────────────────┐  derived: voting closed, results not yet written
@@ -141,11 +147,16 @@ N's voting closes. A league has at most one active round at any time.
 A round's phase is a **pure function of**:
 
 ```
-(prompt presence, stored deadlines, submissions ordered by created_at, now)
+(prompt presence, stored deadlines, submissions ordered by created_at,
+ ballots, active roster size, now)
 ```
 
 Note it takes the submissions' **timestamps**, not merely a count — the extension rule below
-needs to know *when* the third film arrived, not just that it has. `rounds.status` stores only
+needs to know *when* the third film arrived, not just that it has.
+
+**Ballots and the roster size are inputs because a phase can end early** (below). Both are
+rows the database already holds, so the function stays pure and the guarantee below is
+unaffected: nothing here is a scheduler's decision. `rounds.status` stores only
 states that are *not* derivable, because they record a decision or a completed write rather
 than the passage of time:
 
@@ -227,6 +238,46 @@ timestamp gives the same answer whether the tick ran or not. The tick persists t
 `submission_closes_at` and sends the at-risk email. When the stored and derived values
 disagree, the LATER of the two wins -- not simply the derived one. A lagging tick is then
 harmless, and a commissioner who deliberately pushed a deadline out is not overruled.
+
+### A phase ends when its work is done
+
+A deadline is a **backstop, not a schedule**. A round does not wait out its clock once there
+is nothing left to wait for:
+
+| Phase | Ends early when | Then |
+|---|---|---|
+| `submitting` | **every active member** has submitted a film | the lineup is revealed and watching begins |
+| `voting` | **every eligible voter** has submitted a ballot | the round finalises and the next one opens |
+
+An *eligible voter* is a member with a submission in this round — a member who did not submit
+cannot vote, so the round must not wait for them.
+
+**The whole chain moves in with it.** Watching is measured from the moment submissions
+actually closed, so it keeps its full 21 local days; the round simply finishes sooner. A
+league of five who all submit on the first evening starts watching that evening rather than
+three days later, and nobody's watch window is shortened to pay for it.
+
+**This is the one `min()` in a document full of `max()`, and the distinction matters.** A
+*deadline* still only ever moves later — the commissioner cannot pull one in, and a lagging
+tick can never shorten a window. What ends early is the *phase*, because its condition is
+satisfied: every member has done the thing the phase was waiting for. Nobody loses a window
+they still wanted, which is exactly why this is safe and why "the deadline passed" and "the
+work is done" have to stay separate ideas.
+
+**It beats a manual extension**, deliberately. If a commissioner extended a stuck round and
+the missing ballot then arrives, the round ends — the extension existed to buy time for work
+that has now happened.
+
+**It is monotone, like everything else here.** Once the condition holds it cannot stop
+holding: the roster is locked for the season, a submission cannot be withdrawn once the round
+has three, and a ballot is final when submitted. So the early-close instant is as stable as
+any stored timestamp, and a scheduler that never runs still derives the same phase — it only
+delays the email.
+
+**A quiet member suspends it, as they should.** One person who never submits means no early
+close, and the deadline and the auto-extension govern exactly as before. The feature speeds
+up a league that is keeping up; it does nothing for one that is not, which is the right way
+round.
 
 **Backstop expiry is derived, not stored.** A round derives as the terminal phase **`expired`**
 when:
@@ -794,7 +845,8 @@ PUT    /api/rounds/:id/submission     create or change my pick (returns overlap 
 DELETE /api/rounds/:id/submission     withdraw; blocked once the round has 3 submissions
 
 PUT    /api/rounds/:id/watches/:sid   mark watched + reaction
-PUT    /api/rounds/:id/ballot         save my ranking (idempotent, editable until close)
+PUT    /api/rounds/:id/ballot         submit my ranking. FINAL -- a second call is rejected,
+                                      not an update. Closes the round if it is the last one.
 GET    /api/rounds/:id/results        403 until finalised
 
 POST   /api/internal/tick             scheduler: advance rounds, send mail (bearer secret)
@@ -862,6 +914,12 @@ row: a round extending again, the daily nudge for a missing prompt, and — easy
 | Member ranks a film they never marked watched | Allowed; prompts for the reaction inline. |
 | Member marks watched but never votes | Scores 0. Their skips still award 1 point to each other film. |
 | Member submits, then withdraws | Allowed only while the round has fewer than 3 submissions. Then treated as no submission: cannot vote, scores 0. |
+| Everyone submits before the deadline | Submissions close at once, the lineup is revealed, and watching starts — with its full 21 local days, measured from then. The round finishes early; nobody's watch window is shortened. |
+| Everyone votes before the deadline | Voting closes at once, the round finalises and the next one opens. |
+| One member never submits, so nothing closes early | Correct. The deadline and the auto-extension govern exactly as they did before. Early advancement speeds up a league that is keeping up and does nothing for one that is not. |
+| A member wants to change their pick, but everyone else has submitted | Not possible — the lineup is already revealed. Picks are editable until submissions *close*, which is the earlier of "everyone submitted" and the deadline. |
+| A member wants to change a ballot | Not possible. A ballot is final when submitted, which is what makes "everyone has voted" answerable at all. The skip cost is shown before submitting for exactly this reason. |
+| The commissioner extended a deadline, then the last ballot arrives | The round ends. The extension bought time for work that has now happened. |
 | Round reaches deadline with <3 submissions | Auto-extends, repeatedly, until it has 3. |
 | Round stalls in `submitting` | Commissioner cancels, or the 30-day backstop expires it. Neither is possible once the round reaches `watching`. |
 | Round stalls in `watching` or `voting` | Only the commissioner extending the deadline moves it. It can never be cancelled. |
