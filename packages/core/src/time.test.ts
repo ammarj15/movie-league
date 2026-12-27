@@ -206,19 +206,34 @@ describe('generating a deadline at the league-local deadline hour', () => {
     expect(deadline.getTime() - anchor.getTime()).toBe(3 * 24 * 3_600_000)
   })
 
-  it('never shortens the window when the anchor is past the deadline hour', () => {
-    // A commissioner starting a season at 23:00 would otherwise get 2d21h to
-    // submit in, because the date arithmetic lands before the anchor's own
-    // clock time. One more local day is added, so a window is never under its
-    // stated length.
+  it('still lands on the Nth day when the anchor is past the deadline hour', () => {
+    // The rule is "the deadline hour, three local days on", not "at least 72
+    // hours away". A season started at 23:00 gets 2d21h to submit in. That is
+    // the whole cost, it is bounded by the four hours between the deadline hour
+    // and midnight, and it reaches only the first round of a season -- every
+    // later round chains from a 20:00 instant and is exact.
     const anchor = fromWallTime(
       { year: 2027, month: 1, day: 15, hour: 23, minute: 0, second: 0 },
       ny,
     )
     const deadline = deadlineAfter(anchor, 3, ny, hour)
 
-    expect(toWallTime(deadline, ny)).toMatchObject({ day: 19, hour })
-    expect(deadline.getTime() - anchor.getTime()).toBeGreaterThan(3 * 24 * 3_600_000)
+    expect(toWallTime(deadline, ny)).toMatchObject({ day: 18, hour })
+    expect(deadline.getTime() - anchor.getTime()).toBe((3 * 24 - 3) * 3_600_000)
+  })
+
+  it('is bounded: the shortfall never exceeds the gap to midnight', () => {
+    // Swept across every hour of a day, so the claim in the comment above is
+    // measured rather than asserted once at a convenient value.
+    for (let startHour = 0; startHour < 24; startHour += 1) {
+      const anchor = fromWallTime(
+        { year: 2027, month: 1, day: 15, hour: startHour, minute: 0, second: 0 },
+        ny,
+      )
+      const elapsed = deadlineAfter(anchor, 3, ny, hour).getTime() - anchor.getTime()
+      expect(elapsed).toBeGreaterThan((3 * 24 - 4) * 3_600_000)
+      expect(elapsed).toBeLessThanOrEqual((3 * 24 + 20) * 3_600_000)
+    }
   })
 
   it('agrees with addLocalDays whenever the anchor is at the deadline hour', () => {

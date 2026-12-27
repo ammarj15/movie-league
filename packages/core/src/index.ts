@@ -18,6 +18,17 @@ export {
   extensionIncrementDays,
   backstopDays,
 } from './config'
+export { fixedClock, mutableClock, type Clock, type MutableClock } from './clock'
+export {
+  addLocalDays,
+  deadlineAfter,
+  earliest,
+  fromWallTime,
+  latest,
+  offsetMinutesAt,
+  toWallTime,
+  type WallTime,
+} from './time'
 export {
   canStartSeason,
   displayNameMaxLength,
