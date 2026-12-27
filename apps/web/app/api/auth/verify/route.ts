@@ -3,9 +3,10 @@ import { ensureProfile } from '@movie-league/db'
 import { createSupabaseServerClient } from '@/lib/supabase/server'
 import { getDb } from '@/lib/db'
 import { badRequest, json, ok, readJsonBody, stringField } from '@/lib/api/respond'
+import { isOtp, otpMaxLength, otpMinLength } from '@/lib/otp'
 
 /**
- * Exchange a 6-digit code for a session, and make sure the profile exists.
+ * Exchange a sign-in code for a session, and make sure the profile exists.
  *
  * The profile is created here rather than by a trigger on `auth.users`: the display name
  * is the member's to choose, SPEC.md's sign-in flow says first sign-in creates a profile
@@ -27,7 +28,9 @@ export async function POST(request: Request): Promise<Response> {
   const token = stringField(body, 'token')?.trim()
 
   if (!email) return badRequest('email is required')
-  if (!token || !/^\d{6}$/u.test(token)) return badRequest('a 6-digit code is required')
+  if (!token || !isOtp(token)) {
+    return badRequest(`a code of ${otpMinLength} to ${otpMaxLength} digits is required`)
+  }
 
   const supabase = await createSupabaseServerClient()
   const user = await verifyEitherTokenType(supabase, email, token)
@@ -46,7 +49,7 @@ export async function POST(request: Request): Promise<Response> {
 }
 
 /**
- * Verify a 6-digit code without knowing whether its owner already existed.
+ * Verify a sign-in code without knowing whether its owner already existed.
  *
  * `signInWithOtp` issues two different kinds of token and does not tell the caller which.
  * For a returning member it is an email OTP, verified with `type: 'email'`. For a

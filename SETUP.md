@@ -192,6 +192,12 @@ EMAIL_FROM="Movie League <league@yourdomain.com>"
      **Confirm sign up** email. Edit only Magic Link and every member's first sign-in
      arrives as a link they cannot use.
 
+**Check the sign-in code length.** **Authentication → Providers → Email → Email OTP
+Length** is anywhere from 6 to 10 digits. SPEC.md says 6, so set it to 6 — but the app
+accepts the whole range, because a dashboard value the code cannot see must not be able to
+make sign-in impossible. An 8-digit project with a 6-digit input is unusable and looks
+like a wrong code rather than a wrong setting.
+
 **Check the SMTP host character by character.** A typo there fails as a generic
 `500 Error sending confirmation email` from the API, with the real cause -- `dial tcp:
 lookup stmp.resend.com: no such host` -- visible only in **Logs → Auth**. Not the API

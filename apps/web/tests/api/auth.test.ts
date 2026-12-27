@@ -177,12 +177,28 @@ describe('POST /api/auth/verify', () => {
 
   it.each([
     ['a missing token', { email: 'ada@example.com' }],
-    ['a short token', { email: 'ada@example.com', token: '123' }],
+    ['a token below the minimum length', { email: 'ada@example.com', token: '12345' }],
+    ['a token above the maximum length', { email: 'ada@example.com', token: '12345678901' }],
     ['a non-numeric token', { email: 'ada@example.com', token: 'abcdef' }],
+    ['a token with spaces', { email: 'ada@example.com', token: '123 456' }],
     ['a missing email', { token: '123456' }],
   ])('rejects %s with 400', async (_label, body) => {
     expect((await read(await verifyCode(jsonRequest(body)))).status).toBe(400)
   })
+
+  it.each([6, 7, 8, 9, 10])(
+    'accepts a %i-digit code, as Supabase can be configured',
+    async (length) => {
+      // Supabase lets a project pick any length in this range, in a dashboard setting the
+      // code cannot see. Hardcoding 6 made a project configured for 8 unable to sign in at
+      // all: the API rejected every real code before Supabase ever saw it.
+      const response = await read(
+        await verifyCode(jsonRequest({ email: 'ada@example.com', token: '1'.repeat(length) })),
+      )
+
+      expect(response.status).toBe(200)
+    },
+  )
 })
 
 describe('PATCH /api/me', () => {
