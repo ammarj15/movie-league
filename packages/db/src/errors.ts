@@ -22,3 +22,11 @@ export const inviteCodeUniqueConstraint = 'leagues_invite_code_unique'
  * message so this matches exactly as the unique indexes do.
  */
 export const leagueCapacityConstraint = 'league_members_capacity'
+
+/**
+ * The two constraints a losing racer hits when two requests both try to materialise the
+ * replacement for the same expired round. Either is the same outcome -- somebody else
+ * created it -- so both are retried by re-reading rather than failing.
+ */
+export const roundReplacedOnceConstraint = 'rounds_replaces_at_most_once'
+export const roundIndexPerSeasonConstraint = 'rounds_index_per_season'

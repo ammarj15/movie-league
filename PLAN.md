@@ -212,6 +212,66 @@ write the end-to-end tests M3 could not: a join, a kick, a hand-over and a leave
 rejected once round 1 has actually opened, against real `seasons` and `rounds` rows rather
 than a mocked export.
 
+**Status: DONE.** Verified against the live Supabase project, driving the real UI.
+
+- `pnpm verify` green at 562 tests, up from 385 at the end of M3.
+- `next build` clean, with all four new routes registered. No secret, connection string or
+  database driver in `.next/static`.
+- Migration 0003 applied to the live project. It is the first real test of M1's claim that
+  revoking **default privileges** would protect tables that did not exist yet: `seasons` and
+  `rounds` arrived with RLS on, zero policies, and `anon`/`authenticated` holding no grant of
+  any kind. M1's migration names `rounds` in its comment; it was right.
+- **Live run through the UI.** Started a 6-round season with drop-lowest on. Round 1 opened
+  immediately, reading `SUBMITTING`, "Films in by Wed, Dec 30, 8:00 PM · set 20:00
+  America/New York". In the database: `settings_locked_at` equal to round 1's `opens_at` to
+  the millisecond, `original_submission_deadline` equal to `submission_closes_at`, and all
+  three deadlines at exactly 20:00 America/New_York, 3 / 21 / 4 local days apart.
+- **The cascade, on real data.** "Give it another week" moved the submission deadline from
+  Dec 30 to Jan 6, still 20:00 local. The stored `voting_opens_at` stayed at Jan 20 — nothing
+  persists it, because there is no scheduler — while the *effective* value derived as Jan 27.
+  The 21-day watching window survived the extension rather than being squeezed to 14, which
+  is the whole point of deriving the chain from one anchor.
+- **Cancellation, on real data.** Round 1 went `cancelled` with its `cancelled_at` set, a
+  replacement was appended as round 2 carrying `replaces_round_id`, and `planned_rounds`
+  stayed at 6 — a replacement does not spend one of the eight. The replacement had no prompt
+  and read `NOT OPEN YET`; writing one rebased all five timestamps from that moment, giving a
+  fresh three-day window instead of inheriting round 1's burnt-off one.
+- **The roster lock, on real data.** `isSeasonInProgress` answered false one millisecond
+  before round 1's `opens_at` and true at it, and `canJoinLeague` refused a newcomer holding
+  the real invite code with `season_underway`. This is the rule M3 could only mock.
+- Screenshots at 375px and desktop: season setup, the open round with commissioner controls,
+  the scheduled replacement with its prompt form, and the roster with its controls gone.
+- All fixtures removed afterwards; the live database is back to the single league and single
+  member M3 left it with.
+
+**The owed M3 tests are paid.** `vi.mock('isSeasonInProgress')` is gone from both web test
+files. A `lockRoster` helper writes a real season whose round 1 has opened, and the refusals
+for join, kick, hand-over and leave all come from real rows — as does rotation still being
+*allowed* mid-season, which is the control that proves the lock is not simply refusing
+everything. One test takes the same person through both sides of the boundary against one
+league: in before the season, refused after.
+
+**One bug only the live run could find.** The league page kept showing Remove beside every
+member, and the hand-over and leave controls, through a running season. The API refused all
+three, so nothing could happen — a button that cannot work. M3 could never produce a locked
+roster, so nobody had ever looked at that state. It is the second bug of exactly this shape
+after M1's "you are the member", and DECISIONS.md now records the general rule rather than
+just the fix.
+
+**Three places the implementation corrected SPEC.md**, each amended there rather than coded
+around: the extension index is found by stepping calendar increments instead of dividing
+milliseconds (the two disagree by an hour across a DST boundary); expiry compares with `>=`,
+because at the one instant where `>` holds a round of two films derives as `watching`; and a
+deadline is "the hour, N local days on", which can leave a season's *first* submission window
+up to four hours short — bounded by a test over all 24 start hours.
+
+**Deferred, with reasons recorded:** `POST /api/seasons/:id/end` waits for M8, since SPEC
+requires an `awaiting finalisation` round to be finalised first; `canEndSeasonEarly` ships in
+core with all eight phases tested. Standings on `GET /api/leagues/:id` likewise wait for
+`round_results`. `getSubmissionTimes` returns `[]` until M5 — so at this milestone a round
+really does sit in `submitting` until the backstop expires it, which is the truth about an app
+with no way to submit a film, and the tests say so rather than pretending otherwise.
+
 ---
 
 ## M5 — TMDB proxy and submissions

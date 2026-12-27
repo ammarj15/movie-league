@@ -68,4 +68,6 @@ export {
   isConstraintViolation,
   inviteCodeUniqueConstraint,
   leagueCapacityConstraint,
+  roundIndexPerSeasonConstraint,
+  roundReplacedOnceConstraint,
 } from './errors'

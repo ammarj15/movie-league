@@ -176,10 +176,20 @@ let t        = timestamp the 3rd submission arrived, or now if there are still f
 let backstop = original + 30 days
 let derived  = t <= original
                ? original
-               : min(backstop, original + (floor((t − original) / increment) + 1) × increment)
+               : min(backstop, the first original + k × increment that is strictly after t)
 
 effective_submission_close = max(submission_closes_at, derived)
 ```
+
+**`k` is found by stepping, not by dividing.** An earlier version of this document wrote the
+same rule as `floor((t − original) / increment) + 1`, which is arithmetic on absolute
+milliseconds — and every increment here is a league-local **calendar** day, so the two answers
+differ by an hour on either side of a DST boundary. Stepping `k = 1, 2, …` and asking the
+calendar each time cannot drift. It terminates: the backstop caps it at
+`backstopDays / increment` steps, ten at the shipped values.
+
+Note also that `t <= original` is *inclusive*. A third film arriving at the exact instant
+submissions close arrived after them, and extends nothing.
 
 `max` with the stored column serves two purposes: it absorbs whatever the tick has already
 persisted, and it respects a commissioner who extended the deadline by hand (they can only
@@ -222,8 +232,16 @@ harmless, and a commissioner who deliberately pushed a deadline out is not overr
 when:
 
 ```
-never reached 3 films  AND  now > max(backstop, submission_closes_at)
+never reached 3 films  AND  now >= max(backstop, submission_closes_at)
 ```
+
+**The comparison is `>=`, not `>`.** This document said `>` until M4 implemented it. At the
+single instant where `now` equals that maximum, the strict version falls through every
+remaining check and derives the round as **`watching`** — a round of fewer than three films,
+which is the degenerate case the three-submission minimum exists to prevent. Since
+`effective_submission_close` already equals `max(backstop, submission_closes_at)` whenever a
+round has fewer than three films, the rule as implemented is simply *"past the effective
+close, with the round still unfilled"*.
 
 Note the `max()` again. Expiry keys off the **effective** close, not the raw backstop, so a
 commissioner who deliberately extends past day 30 defers expiry rather than producing a round
@@ -257,6 +275,13 @@ Deadlines are generated at **20:00 local time** (config: `deadlineHourLocal`) in
 **league's** time zone, then displayed to each member in **their own** local time. Evening
 rather than midnight, so "tonight" means the same day to everyone in the league's zone and a
 deadline never lands while the whole group is asleep.
+
+The rule is exactly that — *the deadline hour, N local days on* — and **not** "at least N × 24
+hours away". So a window can be up to four hours short of its nominal length, and only ever
+that: the shortfall is `the anchor's local time − 20:00`, which is non-zero only when the
+anchor falls between the deadline hour and midnight. Every round but the first chains from a
+20:00 instant and is therefore exact, so this reaches one submission window, in a season
+started late in the evening, which auto-extends anyway if it does not fill. See DECISIONS.md.
 
 **All durations are added in league-local calendar terms, then converted to UTC** — "+21 days"
 means the same wall-clock hour 21 local days later, not 504 fixed hours. This applies to the

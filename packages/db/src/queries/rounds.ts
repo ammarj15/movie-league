@@ -20,6 +20,11 @@ import {
   type RoundState,
 } from '@movie-league/core'
 import type { Db } from '../client'
+import {
+  isConstraintViolation,
+  roundIndexPerSeasonConstraint,
+  roundReplacedOnceConstraint,
+} from '../errors'
 import { leagues, rounds, seasons, type RoundRow, type SeasonRow } from '../schema'
 
 export class RoundError extends Error {
@@ -144,10 +149,14 @@ async function latestLiveRound(db: Db, seasonId: string): Promise<RoundRow | nul
 /**
  * Append a round that stands in for one that was cancelled or expired.
  *
- * The unique index on `replaces_round_id` is what makes this safe to call from a read
- * path: two concurrent page loads both seeing an unreplaced expired round will race, and
- * exactly one of them wins. The loser re-reads rather than failing, because from the
- * caller's point of view the replacement does now exist.
+ * Two unique indexes make this safe to call from a read path. Concurrent page loads both
+ * seeing an unreplaced expired round will collide on `replaces_round_id` -- or, if they
+ * computed the same next index first, on `(season_id, index)`. Either way exactly one
+ * wins, and the loser re-reads rather than failing, because from its caller's point of
+ * view the replacement does now exist.
+ *
+ * Only those two are retried. Catching everything would turn a genuine bug in the insert
+ * into a confusing "could not be created" after a second, pointless query.
  */
 async function materialiseReplacement(
   db: Db,
@@ -164,7 +173,12 @@ async function materialiseReplacement(
       prompt: null,
       replacesRoundId: replacing.id,
     })
-  } catch {
+  } catch (error) {
+    const lostTheRace =
+      isConstraintViolation(error, roundReplacedOnceConstraint) ||
+      isConstraintViolation(error, roundIndexPerSeasonConstraint)
+    if (!lostTheRace) throw error
+
     const [existing] = await db
       .select()
       .from(rounds)
