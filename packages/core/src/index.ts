@@ -18,6 +18,17 @@ export {
   extensionIncrementDays,
   backstopDays,
 } from './config'
+export { fixedClock, mutableClock, type Clock, type MutableClock } from './clock'
+export {
+  addLocalDays,
+  deadlineAfter,
+  earliest,
+  fromWallTime,
+  latest,
+  offsetMinutesAt,
+  toWallTime,
+  type WallTime,
+} from './time'
 export {
   canStartSeason,
   displayNameMaxLength,
@@ -31,8 +42,10 @@ export {
   leagueNameMaxLength,
   normaliseDisplayName,
   normaliseLeagueName,
+  promptMaxLength,
   validateDisplayName,
   validateLeagueName,
+  validatePrompt,
   validateTimeZone,
   LeagueError,
 } from './league'
@@ -59,6 +72,28 @@ export {
   type TransferInput,
   type TransferRefusal,
 } from './roster'
+export {
+  canCancelRound,
+  canEndSeasonEarly,
+  canExtendDeadline,
+  effectiveDeadlines,
+  roundPhase,
+  type EndSeasonVerdict,
+  type RoundPhase,
+  type RoundSchedule,
+  type RoundState,
+  type RoundStatus,
+  type RoundTimes,
+  type RoundTimingConfig,
+} from './round'
+export {
+  canAppendRound,
+  planRound,
+  validateSeasonSettings,
+  type RoundPlanConfig,
+  type SeasonSettings,
+  type SeasonSettingsInput,
+} from './season'
 export {
   roundBreakdown,
   scoreRound,

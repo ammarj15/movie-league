@@ -1,24 +1,25 @@
 /**
  * The routes that change who is in a league.
  *
- * `@movie-league/db` is partially mocked so that `isSeasonInProgress` -- the one input
- * no test can produce before M4 builds `seasons` -- can be driven from here. Everything
- * else in the package is the real implementation against a real PGlite database, so
- * these exercise the actual queries, constraints and transactions.
+ * Nothing is mocked but the session and the clock. The database is a real PGlite, so
+ * these exercise the actual queries, constraints and transactions -- and since M4, the
+ * roster lock too: `lockRoster` writes a real season whose round 1 has opened, where M3
+ * had to stub `isSeasonInProgress` because `seasons` did not exist.
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { asUser, jsonRequest, params, read, state } from '../support/state'
 import { createTestDb, type TestDb } from '@movie-league/db/testing'
-import { createLeague, joinLeague, leagueMembers, leagues, profiles } from '@movie-league/db'
-import { inviteCodeAlphabet, inviteCodeLength } from '@movie-league/core'
-
-const seasonInProgress = vi.hoisted(() => ({ value: false }))
-
-vi.mock('@movie-league/db', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@movie-league/db')>()),
-  isSeasonInProgress: () => Promise.resolve(seasonInProgress.value),
-}))
+import {
+  createLeague,
+  joinLeague,
+  leagueMembers,
+  leagues,
+  profiles,
+  rounds,
+  seasons,
+} from '@movie-league/db'
+import { inviteCodeAlphabet, inviteCodeLength, planRound } from '@movie-league/core'
 
 // The routes under test.
 import { POST as joinRoute } from '@/app/api/leagues/join/route'
@@ -30,6 +31,24 @@ import { DELETE as leaveRoute } from '@/app/api/leagues/[id]/members/me/route'
 let harness: TestDb
 let leagueId: string
 
+/**
+ * A real running season whose round 1 has already opened, which is what locks the
+ * roster. M3 could only reach this state by mocking `isSeasonInProgress`; the rows are
+ * now real and the route asks the real query.
+ *
+ * Round 1 opens before the test clock's fixed start, so nothing has to move the clock
+ * to make the lock take effect.
+ */
+const lockRoster = async () => {
+  const [season] = await harness.db.insert(seasons).values({ leagueId, number: 1 }).returning()
+  await harness.db.insert(rounds).values({
+    seasonId: season!.id,
+    index: 1,
+    prompt: 'best heist movie',
+    ...planRound(new Date('2027-01-01T09:00:00Z'), 'Europe/London'),
+  })
+}
+
 const ada = '00000000-0000-4000-8000-000000000001'
 const grace = '00000000-0000-4000-8000-000000000002'
 const alan = '00000000-0000-4000-8000-000000000003'
@@ -40,7 +59,6 @@ const stranger = '00000000-0000-4000-8000-000000000006'
 const code = 'ABC234'
 
 beforeEach(async () => {
-  seasonInProgress.value = false
   harness = await createTestDb()
   state.db = harness.db
   await harness.db.insert(profiles).values([
@@ -167,7 +185,7 @@ describe('POST /api/leagues/join', () => {
   })
 
   it('refuses once a season is under way, because the roster locks at round 1', async () => {
-    seasonInProgress.value = true
+    await lockRoster()
     asUser(grace)
 
     const response = await read(await join(code))
@@ -297,7 +315,7 @@ describe('POST /api/leagues/:id/invite', () => {
     // Rotating cannot admit anyone while the roster is locked -- the join route
     // refuses regardless -- so there is no reason to take the ability away from a
     // commissioner who thinks a link has leaked.
-    seasonInProgress.value = true
+    await lockRoster()
 
     expect(
       (await read(await rotateRoute(emptyRequest('POST'), params({ id: leagueId })))).status,
@@ -370,7 +388,7 @@ describe('DELETE /api/leagues/:id/members/:uid', () => {
   })
 
   it('refuses once a season is under way', async () => {
-    seasonInProgress.value = true
+    await lockRoster()
 
     const response = await read(await kick(grace))
 
@@ -453,7 +471,7 @@ describe('POST /api/leagues/:id/transfer', () => {
   })
 
   it('refuses once a season is under way', async () => {
-    seasonInProgress.value = true
+    await lockRoster()
 
     const response = await read(await transfer(grace))
 
@@ -584,7 +602,7 @@ describe('DELETE /api/leagues/:id/members/me', () => {
 
   it('refuses once a season is under way', async () => {
     await fill(grace)
-    seasonInProgress.value = true
+    await lockRoster()
 
     const response = await read(await leave({ successorId: grace }))
 
@@ -594,7 +612,7 @@ describe('DELETE /api/leagues/:id/members/me', () => {
   })
 
   it('does not delete a league a season is running in, even for a sole member', async () => {
-    seasonInProgress.value = true
+    await lockRoster()
 
     expect((await read(await leave())).status).toBe(409)
     expect(await harness.db.select().from(leagues)).toHaveLength(1)

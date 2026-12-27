@@ -6,6 +6,7 @@
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { and, eq } from 'drizzle-orm'
+import { isSeasonInProgress } from './seasons'
 import { createTestDb, type TestDb } from '../testing/pglite'
 import { rejectionMessage } from '../testing/rejection'
 import { leagueMembers, leagues, profiles } from '../schema'
@@ -14,7 +15,6 @@ import {
   commissionerLeave,
   deleteLeague,
   getJoinTarget,
-  isSeasonInProgress,
   joinLeague,
   kickMember,
   rotateInviteCode,
@@ -137,9 +137,15 @@ describe('getJoinTarget', () => {
 
   it('leaves the season question to its own seam', async () => {
     // getJoinTarget answers only what the database can answer. Whether a season is
-    // under way is asked separately by each route, which is what lets a route test
-    // drive the locked-roster case before `seasons` exists. M4 replaces one body.
-    expect(await isSeasonInProgress(harness.db, leagueId)).toBe(false)
+    // under way is asked separately by each route, which is what lets every route
+    // share one answer rather than each deriving its own.
+    //
+    // M3 pinned this against a body that returned a hardcoded false. It now runs
+    // against the real query -- a league with no season is not in one -- and the
+    // cases that need `seasons` and `rounds` rows are in seasons.test.ts.
+    expect(await isSeasonInProgress(harness.db, leagueId, new Date('2027-01-04T15:00:00Z'))).toBe(
+      false,
+    )
   })
 })
 

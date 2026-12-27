@@ -212,11 +212,106 @@ write the end-to-end tests M3 could not: a join, a kick, a hand-over and a leave
 rejected once round 1 has actually opened, against real `seasons` and `rounds` rows rather
 than a mocked export.
 
+**Status: DONE.** Verified against the live Supabase project, driving the real UI.
+
+- `pnpm verify` green at 580 tests, up from 385 at the end of M3.
+- `next build` clean, with all four new routes registered. No secret, connection string or
+  database driver in `.next/static`.
+- Migration 0003 applied to the live project. It is the first real test of M1's claim that
+  revoking **default privileges** would protect tables that did not exist yet: `seasons` and
+  `rounds` arrived with RLS on, zero policies, and `anon`/`authenticated` holding no grant of
+  any kind. M1's migration names `rounds` in its comment; it was right.
+- **Live run through the UI.** Started a 6-round season with drop-lowest on. Round 1 opened
+  immediately, reading `SUBMITTING`, "Films in by Wed, Dec 30, 8:00 PM · set 20:00
+  America/New York". In the database: `settings_locked_at` equal to round 1's `opens_at` to
+  the millisecond, `original_submission_deadline` equal to `submission_closes_at`, and all
+  three deadlines at exactly 20:00 America/New_York, 3 / 21 / 4 local days apart.
+- **The cascade, on real data.** "Give it another week" moved the submission deadline from
+  Dec 30 to Jan 6, still 20:00 local. The stored `voting_opens_at` stayed at Jan 20 — nothing
+  persists it, because there is no scheduler — while the *effective* value derived as Jan 27.
+  The 21-day watching window survived the extension rather than being squeezed to 14, which
+  is the whole point of deriving the chain from one anchor.
+- **Cancellation, on real data.** Round 1 went `cancelled` with its `cancelled_at` set, a
+  replacement was appended as round 2 carrying `replaces_round_id`, and `planned_rounds`
+  stayed at 6 — a replacement does not spend one of the eight. The replacement had no prompt
+  and read `NOT OPEN YET`; writing one rebased all five timestamps from that moment, giving a
+  fresh three-day window instead of inheriting round 1's burnt-off one.
+- **The roster lock, on real data.** `isSeasonInProgress` answered false one millisecond
+  before round 1's `opens_at` and true at it, and `canJoinLeague` refused a newcomer holding
+  the real invite code with `season_underway`. This is the rule M3 could only mock.
+- Screenshots at 375px and desktop: season setup, the open round with commissioner controls,
+  the scheduled replacement with its prompt form, and the roster with its controls gone.
+- All fixtures removed afterwards; the live database is back to the single league and single
+  member M3 left it with.
+
+**The owed M3 tests are paid.** `vi.mock('isSeasonInProgress')` is gone from both web test
+files. A `lockRoster` helper writes a real season whose round 1 has opened, and the refusals
+for join, kick, hand-over and leave all come from real rows — as does rotation still being
+*allowed* mid-season, which is the control that proves the lock is not simply refusing
+everything. One test takes the same person through both sides of the boundary against one
+league: in before the season, refused after.
+
+**The pre-review subagent found nine more, one of them serious.**
+
+- **Deadlines landed at 21:00, not 20:00, across every DST boundary.** `addLocalDays`
+  and `deadlineAfter` build their target by adding to the `day` field and leaving it out
+  of range — day 42 of February — and the round-trip check inside `fromWallTime`
+  compared that against a value that is always carried, so it could never match. Any
+  transition within a day of the target silently used the pre-transition offset. It hit
+  every deadline path and the 30-day backstop hardest, since +30 days overflows a month
+  almost every time. **All three of my DST tests missed it by accident**: one stayed
+  inside a single month, the others overflowed but landed clear of the transition. The
+  replacement is a sweep over every start day of four DST months in two zones; six of its
+  nine cases fail against the code that had just been committed.
+- **Appending a round made it the current round**, because "current" was the highest
+  index — two rounds in `submitting` at once, against a spec whose first sentence about
+  rounds is that they never overlap. Appended rounds were also planned from *today*, so
+  one added in January and reached in April would derive as `expired` on arrival.
+- **`expired` was not terminal**: three films arriving after the backstop walked a dead
+  round forward into `watching`.
+- **`PATCH` compared against the stored column, not the effective deadline**, so a round
+  mid-extension accepted writes that changed nothing and answered 200 — the exact
+  "appearing to accept it" SPEC forbids. It also let any deadline move in any phase, so
+  extending submissions on a `watching` round walked it backwards and reopened a revealed
+  lineup.
+- Four smaller ones: "give it another week" added fixed hours rather than local days; the
+  expiry date shown for a manually extended round was already in the past; `resolveRound`
+  read the clock twice; and prompts were validated as league names, so a long one was
+  refused with "league name cannot exceed 60 characters".
+- `extensionIndex` kept counting while a manual extension governed, which would have had
+  M9 mail the league about auto-extensions that never happened.
+- And one comment that lied: the test harness claimed `atTime` could not rewind. It can.
+
+**One bug only the live run could find.** The league page kept showing Remove beside every
+member, and the hand-over and leave controls, through a running season. The API refused all
+three, so nothing could happen — a button that cannot work. M3 could never produce a locked
+roster, so nobody had ever looked at that state. It is the second bug of exactly this shape
+after M1's "you are the member", and DECISIONS.md now records the general rule rather than
+just the fix.
+
+**Three places the implementation corrected SPEC.md**, each amended there rather than coded
+around: the extension index is found by stepping calendar increments instead of dividing
+milliseconds (the two disagree by an hour across a DST boundary); expiry compares with `>=`,
+because at the one instant where `>` holds a round of two films derives as `watching`; and a
+deadline is "the hour, N local days on", which can leave a season's *first* submission window
+up to four hours short — bounded by a test over all 24 start hours.
+
+**Deferred, with reasons recorded:** `POST /api/seasons/:id/end` waits for M8, since SPEC
+requires an `awaiting finalisation` round to be finalised first; `canEndSeasonEarly` ships in
+core with all eight phases tested. Standings on `GET /api/leagues/:id` likewise wait for
+`round_results`. `getSubmissionTimes` returns `[]` until M5 — so at this milestone a round
+really does sit in `submitting` until the backstop expires it, which is the truth about an app
+with no way to submit a film, and the tests say so rather than pretending otherwise.
+
 ---
 
 ## M5 — TMDB proxy and submissions
 
 - Server-only TMDB client; key never reaches the browser. Film data cached in `films`.
+- **Submissions close early** once every active member has submitted — SPEC.md § "A phase
+  ends when its work is done". `getSubmissionTimes` stops returning `[]` here, so this is
+  the milestone where the phase function first gets a real answer, and the early-close
+  condition arrives with it.
 - `GET /api/rounds/:id/search`, `PUT /api/rounds/:id/submission`.
 - Exact-duplicate block (in-round) and already-used block (league-wide, all seasons).
 - Overlap warning: shared director, top-billed actor, or TMDB collection — click-through.
@@ -243,19 +338,25 @@ the typed shape. Screenshots of the lineup and a film card, mobile and desktop.
 
 ## M7 — Voting
 
-- `PUT /api/rounds/:id/ballot`, idempotent, editable until the deadline.
+- `PUT /api/rounds/:id/ballot`. **Final on submission** — a second call is rejected, not an
+  update. SPEC.md § Vote and DECISIONS.md: this is what makes "everyone has voted"
+  answerable, and it is why the skip cost must be on screen before the button.
 - Ranking UI that works with touch as well as mouse.
 - Skips shown with their exact cost before submitting.
 - Rejects: ranking your own film, ranking a film from another round, duplicate ranks,
   voting without having submitted, voting after the deadline.
 
-**Verify:** Tests for each rejection. Screenshot of the ballot with the skip cost visible.
-Mobile screenshot proving the ranking interaction works by touch.
+**Verify:** Tests for each rejection, including a second `PUT` to the same ballot. Screenshot
+of the ballot with the skip cost visible. Mobile screenshot proving the ranking interaction
+works by touch.
 
 ---
 
 ## M8 — Finalisation, results, and the leaderboard
 
+- **Voting closes early** once every eligible voter has balloted, finalising the round and
+  opening the next one. The trigger belongs here rather than in M7 because it *is* a
+  finalisation — the last ballot and the scheduler tick are the same lazy path.
 - Finalisation materialises `round_results` **once**; re-running is a no-op. It is **lazy**:
   triggered by whichever comes first, the scheduler tick or the first request needing results.
   Both call the same row-locked function, so a missed tick delays no scoring or phase change —

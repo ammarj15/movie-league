@@ -579,6 +579,123 @@ That is deliberate, and it is the shape most group chats already have.
 **Cost:** A member who forwards a link to the wrong person can seat them. Recoverable — the
 commissioner kicks and rotates — but recovery is manual.
 
+### League-local calendar arithmetic is hand-rolled on `Intl`
+**Chosen:** ~90 lines in `packages/core/src/time.ts` using `Intl.DateTimeFormat.formatToParts`
+to read an instant's league-local fields, and a guess-and-correct pass to convert wall-clock
+fields back to an instant.
+**Alternatives:** `Temporal`; the `@js-temporal/polyfill`; luxon or date-fns-tz.
+**Why:** `Temporal` is the right answer and Node 22 does not have it — `globalThis.Temporal`
+is `undefined`, checked rather than recalled. Every alternative is a runtime dependency, and
+`packages/core` has none; the polyfill is also ~200KB that any client component importing core
+would pull into the browser. The libraries wrap the same `Intl` primitives this uses directly.
+**Cost:** We own the DST edge cases. Mitigated by testing them directly rather than only
+through round phases, and by using Lord Howe — a **thirty**-minute shift — alongside New York,
+because an implementation that assumes an hour passes every New York test.
+**Replace it** when Node ships `Temporal`: the five exported functions are the whole surface.
+
+### A deadline is "the deadline hour, N local days on", not "at least N × 24 hours"
+**Chosen:** `deadlineAfter` adds `days` to the anchor's local *date* and sets the hour to 20:00.
+**Alternatives:** push to the next day whenever the result is less than N × 24 hours away.
+**Why:** it is the rule a member can compute in their head — "the 18th at 8pm" — and it is what
+SPEC.md § Durations already said. The alternative turns a season started at 23:00 into a window
+of nearly *four* days, a larger distortion than the one it fixes.
+**Cost:** a window can be up to four hours short of its nominal length. Bounded exactly: the
+shortfall is `anchor's local time − 20:00`, non-zero only between the deadline hour and
+midnight, and every round but the first chains from a 20:00 instant and is exact. So it reaches
+one submission window, in a season started late in the evening, which auto-extends anyway if it
+does not fill. A test sweeps all 24 start hours to pin the bound.
+
+### A nonexistent wall time shifts forward; an ambiguous one takes the earlier instant
+**Chosen:** on a spring-forward gap, read the wall time with the pre-transition offset, which
+lands past the gap by exactly its width. On a fall-back repeat, take the earlier of the two.
+**Why:** a deadline must never move *earlier* — that is the one direction SPEC.md forbids
+everywhere else — so a gap shifts forward. An ambiguity resolves to the earlier instant for the
+mirror-image reason: the later one would hand out a free extra hour by accident of the calendar.
+**Cost:** neither can currently happen, because no zone transitions at 20:00. They are
+implemented and tested anyway: this is a general conversion, and the zone database changes by
+political decision rather than by rule.
+
+### Extension increments are stepped, not divided
+**Chosen:** find `k` by stepping `original + k × increment` until it passes `t`.
+**Alternatives:** SPEC.md's original `floor((t − original) / increment) + 1`.
+**Why:** that formula is arithmetic on absolute milliseconds, and the increments are
+league-local calendar days. The two disagree by an hour either side of a DST boundary. SPEC.md
+is amended rather than the code.
+**Cost:** a loop instead of a division. Bounded by the backstop at ten iterations.
+
+### Expiry compares with `>=`
+**Chosen:** a round expires when `now >= max(backstop, submission_closes_at)` and it never
+reached three films.
+**Why:** SPEC.md said `>`. At the single instant where they are equal, the strict version falls
+through every remaining check and derives the round as `watching` — a round of fewer than three
+films, the exact degenerate case the minimum exists to prevent. SPEC.md is amended.
+
+### No CHECK that a round's stored timestamps are in order
+**Chosen:** `rounds` constrains its status and its indexes, and says nothing about the order of
+its four timestamps.
+**Why:** they are **floors, not a schedule**. Every effective deadline is `max(stored, derived)`,
+so a commissioner extending submissions by ten days legally pushes `submission_closes_at` past
+the stored `voting_opens_at` while the cascade moves the rest. A CHECK would reject a state
+SPEC.md requires to be reachable.
+**Cost:** the ordering invariant that *does* hold is on the derived values, where no constraint
+can see it. A schema test asserts the out-of-order insert succeeds, so the absence is deliberate
+and documented rather than an oversight waiting to be "fixed".
+
+### At most one running season per league, as a partial unique index
+**Chosen:** `CREATE UNIQUE INDEX ... ON seasons (league_id) WHERE status IS NULL`.
+**Alternatives:** check it in `startSeason` only.
+**Why:** SPEC.md lists multiple concurrent seasons as out of scope for v1. An index makes that
+unrepresentable rather than merely unbuilt, and it is the backstop for the race the function's
+own check cannot win alone. The same reasoning as the capacity trigger.
+**Cost:** the friendly error and the constraint both exist. `startSeason` keeps its check so the
+common case is a sentence rather than a constraint name.
+
+### `isSeasonInProgress` takes `now`
+**Chosen:** the seam M3 left behind gained a third parameter rather than reading a clock.
+**Why:** the roster lock is a *time* question — has round 1 opened — and every other time
+question in the codebase takes its instant from the caller. Reading a clock inside the query
+would make the one rule M3 deferred the only one a test could not drive.
+**Cost:** three call sites to thread it through. Typecheck found all of them.
+
+### `POST /api/seasons/:id/end` is deferred to M8
+**Chosen:** the predicate `canEndSeasonEarly` ships in core with every phase tested; the route
+waits for M8.
+**Why:** SPEC.md allows ending early while `awaiting finalisation` **provided the round is
+finalised first and counts normally** — and finalisation, with `round_results` behind it, is M8.
+A route that shipped now would either contradict SPEC for that phase or drag half of M8 forward.
+**Cost:** a commissioner cannot end a season early for one more milestone. The same shape as M3
+leaving the roster rule in core with the seam elsewhere.
+
+### A phase ends when its work is done, and a ballot is final when submitted
+**Chosen:** `submitting` ends the moment every active member has submitted; `voting` ends the
+moment every eligible voter has balloted. A ballot cannot be edited after it is submitted.
+**Alternatives:** waiting out every clock (the original design); a per-member "I'm done"
+button; a commissioner button to advance the round by hand.
+**Why:** for a group of three to five friends, the deadline is a backstop against one person
+going quiet, not a schedule anyone wants to obey when the work is already finished. Waiting
+three days to reveal a lineup everybody has already picked for is pure dead time.
+
+The two halves depend on each other, which is the part worth keeping. "Everyone has voted" is
+only answerable if a ballot has a final state — while ballots stay editable, a half-finished
+ranking saved by autosave is indistinguishable from a considered one, and ending the round on
+that would publish results somebody was still working on. **Making ballots final is what makes
+automatic advancement safe**, and it is why the alternative of a separate "I'm done" button was
+dropped: with final ballots, submitting *is* the signal.
+**Cost, and it is real:** you cannot change your mind. A ballot submitted early cannot be
+revised after watching one more film, and a pick cannot be changed once the last member
+submits — the lineup is out. Both are accepted deliberately. SPEC.md § Vote step 3 (showing the
+exact skip cost before submitting) stops being a courtesy and becomes load-bearing, because it
+is the last thing a member sees before a decision they cannot take back.
+**The architectural note:** this introduces the only `min()` into a document otherwise built on
+`max()`. A *deadline* still only ever moves later. What ends early is the *phase*, because its
+condition is met — and because the condition is unanimous, nobody loses a window they still
+wanted. Keeping "the deadline passed" and "the work is done" as separate ideas is what stops
+this undermining the monotonicity the extension rules depend on.
+**It also changes the phase function's inputs**, which SPEC.md had enumerated as
+`(prompt presence, deadlines, submissions, now)`. Ballots and the active roster size join them.
+Both are rows the database already holds, so the phase stays pure and derived, and a missed
+scheduler run still changes nothing.
+
 ## Things we got wrong
 
 ### Treated an applied migration as editable
@@ -708,3 +825,89 @@ SPEC.md.
 value the repository cannot see — key names, SMTP host, template choice, OTP length. Where
 a setting can vary, accept the range rather than pinning the default, and make the
 mismatch loud rather than fatal.
+
+### Gated "add a round" on the wrong number
+**What happened:** `canAppendRound` took the count of *counting rounds* and compared it to 8.
+SPEC.md § Season lifecycle says "Adding a round updates `planned_rounds`; attempting to exceed 8
+is rejected" — the cap is on `planned_rounds`. Gating on the other number let a 6-round season
+be appended to repeatedly, driving `planned_rounds` to 13, where the CHECK constraint refused it.
+**How it was caught:** a database test, which failed with a constraint violation rather than a
+refusal. The symptom was a 500 from a check constraint, which is what a missing application rule
+looks like from the outside.
+**Fixed by:** gating on `planned_rounds`. `countCountingRounds` still exists — the standings and
+the league page both want it — and now says in its own doc comment that it is not the gate.
+**The rule:** when a spec sentence names a column, check that column. Two plausible numbers that
+agree in the common case will diverge exactly where the rules get interesting.
+
+### Probed for an ambiguous wall time on only one side of the transition
+**What happened:** `fromWallTime` read the offset near its guess and corrected once. For a wall
+time that happens twice, the guess and its correction can both land on the *same* side of the
+transition, so the search converged on a valid instant that happened to be the **later** of the
+two — the opposite of the stated policy, with no symptom at all.
+**How it was caught:** the Lord Howe fall-back test, which exists because its transition is
+thirty minutes rather than an hour. New York's version of the same test passed throughout.
+**Fixed by:** sampling the offset a day either side of the pivot, so both candidate instants are
+always in hand before either is chosen.
+**The rule:** a conversion that *converges* is not the same as a conversion that is *right*. When
+two answers are both valid, an algorithm that stops at the first one it finds has no opinion
+about which — so state the tie-break and then test that it is what actually happens.
+
+### Wrote a rule that could never fire, and believed it
+**What happened:** `deadlineAfter` was documented as "if the deadline lands at or before the
+anchor, push a day", with a claim that this stopped a season started at 23:00 getting a 2d21h
+submission window. For any duration of a day or more the condition is unreachable, so the clause
+did nothing and the claim was false.
+**How it was caught:** the test asserting the 23:00 case, which failed on the first run.
+**Fixed by:** deciding the behaviour on its merits instead of patching the clause — the plain
+rule stands, and the up-to-four-hour shortfall is now documented and bounded by a test that
+sweeps every start hour.
+**The rule:** a guard whose condition cannot hold is not a conservative guard, it is a comment
+that lies. Writing the test first is what made the difference; the comment had already shipped
+in my own head as fact.
+
+### Showed the commissioner buttons that could not work
+**What happened:** the league page rendered Remove beside every member, and the hand-over and
+leave controls, whenever the viewer was the commissioner — regardless of whether a season was
+running. The API refused all three with 409 `season_underway`, so nothing could happen, but the
+page said otherwise.
+**How it was caught:** the live run, and only the live run. M3 could never produce a locked
+roster, so that state had never been rendered by anyone.
+**Fixed by:** asking `rosterIsOpen`, the same core predicate the routes consult, instead of
+re-deriving the condition in JSX.
+**The rule:** this is the second bug of exactly this shape — M1's "you are the {myRole}" was the
+first. Both were states no earlier milestone could reach, so neither had ever been looked at. The
+general form: **when a milestone makes a new state reachable, go and look at every page that can
+now render it**, because no existing test covers a state that could not previously exist.
+
+### Compared an unnormalised wall time against a normalised one
+**What happened:** `addLocalDays` and `deadlineAfter` build their target by adding to the
+`day` field — `{month: 2, day: 42}` — because `Date.UTC` carries it anyway. `fromWallTime`
+then round-tripped its candidate instants and compared them against those *raw* fields.
+`toWallTime` only ever answers in carried form, so the comparison could never be true. Any
+time a DST transition sat within a day of the target, the function fell through to its gap
+branch and converted with the pre-transition offset: **every deadline across a boundary
+landed at 21:00 instead of 20:00**, including the 30-day backstop, which overflows a month
+almost every time.
+**How it was caught:** the pre-review subagent, by executing the module rather than reading
+it. Not by the DST tests — all three missed it by accident. One stayed inside a single month
+(1 March + 21 days = 22 March), and the others overflowed but landed a week clear of the
+transition, so the early return for "no transition nearby" handled them. The two conditions
+required to trigger it never coincided in any test.
+**Fixed by:** normalising the input at the top of `fromWallTime`, and replacing the
+hand-picked DST fixtures with a sweep over every start day of four DST months in two zones
+with different shift widths. Six of its nine cases fail against the old code.
+**The rule:** a handful of hand-picked dates is not a DST test. The interesting cases are
+where *two* conditions coincide, and hand-picking reliably finds neither-or-one. When the
+input space is this small — a month of start dates — sweep it. The same lesson M2 learned
+about ballots, in a different costume.
+
+### Took "the latest round" to mean the current one
+**What happened:** `resolveCurrentRound` picked the highest-indexed live round. That is right
+for a replacement, which always has a higher index than the round it replaces, and wrong for
+an appended round — so pressing "add a round to the season" abandoned the round the league was
+playing and opened two at once.
+**How it was caught:** the pre-review subagent. No test covered the current round *after* an
+append; both append tests asserted only the row that came back.
+**The rule:** when one function serves two callers whose shapes happen to agree, the agreement
+is a coincidence until something tests the case where they differ. "Highest index" and "the one
+being played" are the same number right up to the moment they are not.

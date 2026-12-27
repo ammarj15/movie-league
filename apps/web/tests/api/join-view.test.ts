@@ -7,26 +7,30 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { state } from '../support/state'
 import { createTestDb, type TestDb } from '@movie-league/db/testing'
-import { createLeague, joinLeague, profiles } from '@movie-league/db'
-
-const seasonInProgress = vi.hoisted(() => ({ value: false }))
-
-vi.mock('@movie-league/db', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@movie-league/db')>()),
-  isSeasonInProgress: () => Promise.resolve(seasonInProgress.value),
-}))
+import { createLeague, joinLeague, profiles, rounds, seasons } from '@movie-league/db'
+import { planRound } from '@movie-league/core'
 
 import { resolveJoin } from '@/lib/api/join'
 
 let harness: TestDb
 let leagueId: string
 
+/** A real running season whose round 1 has opened, which is what locks the roster. */
+const lockRoster = async () => {
+  const [season] = await harness.db.insert(seasons).values({ leagueId, number: 1 }).returning()
+  await harness.db.insert(rounds).values({
+    seasonId: season!.id,
+    index: 1,
+    prompt: 'best heist movie',
+    ...planRound(new Date('2027-01-01T09:00:00Z'), 'Europe/London'),
+  })
+}
+
 const ada = '00000000-0000-4000-8000-000000000001'
 const grace = '00000000-0000-4000-8000-000000000002'
 const others = [3, 4, 5, 6].map((n) => `00000000-0000-4000-8000-00000000000${n}`)
 
 beforeEach(async () => {
-  seasonInProgress.value = false
   harness = await createTestDb()
   state.db = harness.db
   await harness.db
@@ -96,7 +100,7 @@ describe('resolveJoin', () => {
   })
 
   it('refuses once a season is under way', async () => {
-    seasonInProgress.value = true
+    await lockRoster()
 
     expect(await resolveJoin('ABC234', grace)).toMatchObject({
       state: 'refused',
