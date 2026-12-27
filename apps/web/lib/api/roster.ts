@@ -27,10 +27,12 @@ export interface RosterContext {
  * Returning the refusal rather than throwing keeps every route's early exits visible in
  * its own body, and keeps `notFound` the single answer a non-member ever gets.
  */
-export type Resolved = { readonly ok: true; readonly context: RosterContext } | {
-  readonly ok: false
-  readonly response: Response
-}
+export type Resolved =
+  | { readonly ok: true; readonly context: RosterContext }
+  | {
+      readonly ok: false
+      readonly response: Response
+    }
 
 export async function resolveRoster(leagueId: string): Promise<Resolved> {
   const userId = await getSessionUserId()

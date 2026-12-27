@@ -109,14 +109,10 @@ export interface KickInput {
 }
 
 export type KickRefusal =
-  | 'not_commissioner'
-  | 'season_underway'
-  | 'target_not_a_member'
-  | 'target_is_self'
+  'not_commissioner' | 'season_underway' | 'target_not_a_member' | 'target_is_self'
 
 export type Permission<Refusal> =
-  | { readonly ok: true }
-  | { readonly ok: false; readonly reason: Refusal }
+  { readonly ok: true } | { readonly ok: false; readonly reason: Refusal }
 
 const allowed = { ok: true } as const
 const refuse = <Refusal>(reason: Refusal): Permission<Refusal> => ({ ok: false, reason })
@@ -145,10 +141,7 @@ export interface TransferInput {
 }
 
 export type TransferRefusal =
-  | 'not_commissioner'
-  | 'season_underway'
-  | 'successor_not_a_member'
-  | 'successor_is_self'
+  'not_commissioner' | 'season_underway' | 'successor_not_a_member' | 'successor_is_self'
 
 /** Handing the role to someone else and staying in the league. */
 export function canTransferCommissioner(input: TransferInput): Permission<TransferRefusal> {

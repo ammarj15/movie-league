@@ -96,7 +96,10 @@ const commissionerRecords = async () => {
     .from(leagueMembers)
     .where(and(eq(leagueMembers.leagueId, leagueId), eq(leagueMembers.role, 'commissioner')))
 
-  return { leagueColumn: league?.commissionerId ?? null, roleHolders: roleHolders.map((r) => r.userId) }
+  return {
+    leagueColumn: league?.commissionerId ?? null,
+    roleHolders: roleHolders.map((r) => r.userId),
+  }
 }
 
 describe('getJoinTarget', () => {
@@ -220,9 +223,9 @@ describe('joinLeague', () => {
     await harness.db.insert(profiles).values({ id: id(9), displayName: 'Fifth' })
     await joinLeague(harness.db, { leagueId, userId: id(9) })
 
-    expect(
-      await rejectionMessage(joinLeague(harness.db, { leagueId, userId: stranger })),
-    ).toMatch(/league_members_capacity/)
+    expect(await rejectionMessage(joinLeague(harness.db, { leagueId, userId: stranger }))).toMatch(
+      /league_members_capacity/,
+    )
   })
 })
 

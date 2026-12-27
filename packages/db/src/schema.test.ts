@@ -274,9 +274,7 @@ describe('league capacity', () => {
     // so it has to hold in the database, where a lock can serialise them, rather than
     // in a check some future route forgets to make.
     expect(
-      await rejectionMessage(
-        harness.db.insert(leagueMembers).values({ leagueId, userId: id(6) }),
-      ),
+      await rejectionMessage(harness.db.insert(leagueMembers).values({ leagueId, userId: id(6) })),
     ).toMatch(/league_members_capacity/)
 
     expect(await harness.db.select().from(leagueMembers)).toHaveLength(5)
@@ -287,9 +285,7 @@ describe('league capacity', () => {
     await addMembers(3)
 
     expect(
-      await rejectionMessage(
-        harness.db.insert(leagueMembers).values({ leagueId, userId: id(4) }),
-      ),
+      await rejectionMessage(harness.db.insert(leagueMembers).values({ leagueId, userId: id(4) })),
     ).toMatch(/league_members_capacity/)
   })
 

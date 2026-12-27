@@ -54,9 +54,9 @@ describe('validating an invite code', () => {
   })
 
   it('accepts a lowercase, spaced, hyphenated code and returns the canonical form', () => {
-    expect(validateInviteCode(` ${canonical.slice(0, 3).toLowerCase()}-${canonical.slice(3)} `)).toBe(
-      canonical,
-    )
+    expect(
+      validateInviteCode(` ${canonical.slice(0, 3).toLowerCase()}-${canonical.slice(3)} `),
+    ).toBe(canonical)
   })
 
   it('accepts every character the generator can produce', () => {

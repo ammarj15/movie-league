@@ -39,7 +39,10 @@ export default async function LeaguePage({ params }: { params: Promise<{ id: str
         </Link>
         <h1 className="mt-3 text-2xl font-semibold tracking-tight">{league.name}</h1>
         <p className="mt-1 text-sm opacity-70">
-          {league.timeZone} · you are the {league.myRole}
+          {/* Not `the {myRole}` -- that reads "you are the member", which M1 could
+              never produce because every league had exactly one member and they
+              were the commissioner. */}
+          {league.timeZone} · you are {isCommissioner ? 'the commissioner' : 'a member'}
         </p>
       </div>
 

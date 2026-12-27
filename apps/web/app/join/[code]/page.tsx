@@ -80,8 +80,8 @@ function NoSuchCode() {
       <div>
         <h1 className="text-2xl font-semibold tracking-tight">That invite did not work</h1>
         <p className="mt-2 text-sm opacity-70">
-          The code may have been mistyped, or the commissioner may have issued a new one.
-          Ask them for a fresh link.
+          The code may have been mistyped, or the commissioner may have issued a new one. Ask them
+          for a fresh link.
         </p>
       </div>
 

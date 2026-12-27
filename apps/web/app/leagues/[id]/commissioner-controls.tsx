@@ -47,11 +47,17 @@ export function CommissionerControls({
   const handOver = async () => {
     const successor = others.find((member) => member.userId === successorId)
     if (!successor) return
-    if (!window.confirm(`Make ${successor.displayName} the commissioner? You stay in the league.`)) {
+    if (
+      !window.confirm(`Make ${successor.displayName} the commissioner? You stay in the league.`)
+    ) {
       return
     }
 
-    if (await run('transfer', () => post(`/api/leagues/${leagueId}/transfer`, { userId: successorId }))) {
+    if (
+      await run('transfer', () =>
+        post(`/api/leagues/${leagueId}/transfer`, { userId: successorId }),
+      )
+    ) {
       router.refresh()
     }
   }
@@ -81,9 +87,7 @@ export function CommissionerControls({
       return
     }
 
-    if (
-      await run('leave', () => del(`/api/leagues/${leagueId}/members/me`, { successorId }))
-    ) {
+    if (await run('leave', () => del(`/api/leagues/${leagueId}/members/me`, { successorId }))) {
       router.push('/leagues')
     }
   }

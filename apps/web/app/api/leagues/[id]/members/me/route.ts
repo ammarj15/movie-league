@@ -1,14 +1,7 @@
 import { canCommissionerLeave } from '@movie-league/core'
 import { commissionerLeave, deleteLeague } from '@movie-league/db'
 import { getDb } from '@/lib/db'
-import {
-  badRequest,
-  conflict,
-  forbidden,
-  ok,
-  readJsonBody,
-  uuidField,
-} from '@/lib/api/respond'
+import { badRequest, conflict, forbidden, ok, readJsonBody, uuidField } from '@/lib/api/respond'
 import { freshLeague, isActiveMember, resolveRoster } from '@/lib/api/roster'
 
 interface Context {

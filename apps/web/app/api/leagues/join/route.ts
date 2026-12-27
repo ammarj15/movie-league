@@ -8,7 +8,16 @@ import {
 } from '@movie-league/db'
 import { getSessionUserId } from '@/lib/auth'
 import { getDb } from '@/lib/db'
-import { badRequest, conflict, created, notFound, ok, readJsonBody, stringField, unauthorized } from '@/lib/api/respond'
+import {
+  badRequest,
+  conflict,
+  created,
+  notFound,
+  ok,
+  readJsonBody,
+  stringField,
+  unauthorized,
+} from '@/lib/api/respond'
 import { freshLeague } from '@/lib/api/roster'
 
 /**

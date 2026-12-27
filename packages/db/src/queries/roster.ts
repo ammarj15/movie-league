@@ -51,7 +51,11 @@ export async function getJoinTarget(
   inviteCode: string,
   userId: string,
 ): Promise<JoinTarget | null> {
-  const [league] = await db.select().from(leagues).where(eq(leagues.inviteCode, inviteCode)).limit(1)
+  const [league] = await db
+    .select()
+    .from(leagues)
+    .where(eq(leagues.inviteCode, inviteCode))
+    .limit(1)
   if (!league) return null
 
   const [tally] = await db
@@ -194,10 +198,7 @@ async function handOver(
     .update(leagueMembers)
     .set({ role: 'member' })
     .where(
-      and(
-        eq(leagueMembers.leagueId, input.leagueId),
-        eq(leagueMembers.userId, input.fromUserId),
-      ),
+      and(eq(leagueMembers.leagueId, input.leagueId), eq(leagueMembers.userId, input.fromUserId)),
     )
 
   // Guarded on the outgoing commissioner still being the one on record: two hand-overs

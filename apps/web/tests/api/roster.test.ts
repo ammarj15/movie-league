@@ -233,9 +233,7 @@ describe('POST /api/leagues/join', () => {
 
 describe('POST /api/leagues/:id/invite', () => {
   it('issues a new code of the configured shape', async () => {
-    const response = await read(
-      await rotateRoute(emptyRequest('POST'), params({ id: leagueId })),
-    )
+    const response = await read(await rotateRoute(emptyRequest('POST'), params({ id: leagueId })))
 
     expect(response.status).toBe(200)
     const { league } = response.body as { league: { inviteCode: string } }
@@ -254,9 +252,7 @@ describe('POST /api/leagues/:id/invite', () => {
     await fill(grace)
     asUser(grace)
 
-    const response = await read(
-      await rotateRoute(emptyRequest('POST'), params({ id: leagueId })),
-    )
+    const response = await read(await rotateRoute(emptyRequest('POST'), params({ id: leagueId })))
 
     expect(response.status).toBe(403)
     expect((await leagueRow())?.inviteCode).toBe(code)
@@ -265,9 +261,7 @@ describe('POST /api/leagues/:id/invite', () => {
   it('answers 404 to a non-member -- not 403, which would confirm it exists', async () => {
     asUser(stranger)
 
-    const response = await read(
-      await rotateRoute(emptyRequest('POST'), params({ id: leagueId })),
-    )
+    const response = await read(await rotateRoute(emptyRequest('POST'), params({ id: leagueId })))
 
     expect(response.status).toBe(404)
     expect(response.raw).not.toContain('Thursday')
