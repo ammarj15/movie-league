@@ -214,7 +214,7 @@ than a mocked export.
 
 **Status: DONE.** Verified against the live Supabase project, driving the real UI.
 
-- `pnpm verify` green at 562 tests, up from 385 at the end of M3.
+- `pnpm verify` green at 580 tests, up from 385 at the end of M3.
 - `next build` clean, with all four new routes registered. No secret, connection string or
   database driver in `.next/static`.
 - Migration 0003 applied to the live project. It is the first real test of M1's claim that
@@ -250,6 +250,37 @@ for join, kick, hand-over and leave all come from real rows — as does rotation
 *allowed* mid-season, which is the control that proves the lock is not simply refusing
 everything. One test takes the same person through both sides of the boundary against one
 league: in before the season, refused after.
+
+**The pre-review subagent found nine more, one of them serious.**
+
+- **Deadlines landed at 21:00, not 20:00, across every DST boundary.** `addLocalDays`
+  and `deadlineAfter` build their target by adding to the `day` field and leaving it out
+  of range — day 42 of February — and the round-trip check inside `fromWallTime`
+  compared that against a value that is always carried, so it could never match. Any
+  transition within a day of the target silently used the pre-transition offset. It hit
+  every deadline path and the 30-day backstop hardest, since +30 days overflows a month
+  almost every time. **All three of my DST tests missed it by accident**: one stayed
+  inside a single month, the others overflowed but landed clear of the transition. The
+  replacement is a sweep over every start day of four DST months in two zones; six of its
+  nine cases fail against the code that had just been committed.
+- **Appending a round made it the current round**, because "current" was the highest
+  index — two rounds in `submitting` at once, against a spec whose first sentence about
+  rounds is that they never overlap. Appended rounds were also planned from *today*, so
+  one added in January and reached in April would derive as `expired` on arrival.
+- **`expired` was not terminal**: three films arriving after the backstop walked a dead
+  round forward into `watching`.
+- **`PATCH` compared against the stored column, not the effective deadline**, so a round
+  mid-extension accepted writes that changed nothing and answered 200 — the exact
+  "appearing to accept it" SPEC forbids. It also let any deadline move in any phase, so
+  extending submissions on a `watching` round walked it backwards and reopened a revealed
+  lineup.
+- Four smaller ones: "give it another week" added fixed hours rather than local days; the
+  expiry date shown for a manually extended round was already in the past; `resolveRound`
+  read the clock twice; and prompts were validated as league names, so a long one was
+  refused with "league name cannot exceed 60 characters".
+- `extensionIndex` kept counting while a manual extension governed, which would have had
+  M9 mail the league about auto-extensions that never happened.
+- And one comment that lied: the test harness claimed `atTime` could not rewind. It can.
 
 **One bug only the live run could find.** The league page kept showing Remove beside every
 member, and the hand-over and leave controls, through a running season. The API refused all

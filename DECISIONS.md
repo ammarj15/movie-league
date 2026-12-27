@@ -848,3 +848,36 @@ re-deriving the condition in JSX.
 first. Both were states no earlier milestone could reach, so neither had ever been looked at. The
 general form: **when a milestone makes a new state reachable, go and look at every page that can
 now render it**, because no existing test covers a state that could not previously exist.
+
+### Compared an unnormalised wall time against a normalised one
+**What happened:** `addLocalDays` and `deadlineAfter` build their target by adding to the
+`day` field — `{month: 2, day: 42}` — because `Date.UTC` carries it anyway. `fromWallTime`
+then round-tripped its candidate instants and compared them against those *raw* fields.
+`toWallTime` only ever answers in carried form, so the comparison could never be true. Any
+time a DST transition sat within a day of the target, the function fell through to its gap
+branch and converted with the pre-transition offset: **every deadline across a boundary
+landed at 21:00 instead of 20:00**, including the 30-day backstop, which overflows a month
+almost every time.
+**How it was caught:** the pre-review subagent, by executing the module rather than reading
+it. Not by the DST tests — all three missed it by accident. One stayed inside a single month
+(1 March + 21 days = 22 March), and the others overflowed but landed a week clear of the
+transition, so the early return for "no transition nearby" handled them. The two conditions
+required to trigger it never coincided in any test.
+**Fixed by:** normalising the input at the top of `fromWallTime`, and replacing the
+hand-picked DST fixtures with a sweep over every start day of four DST months in two zones
+with different shift widths. Six of its nine cases fail against the old code.
+**The rule:** a handful of hand-picked dates is not a DST test. The interesting cases are
+where *two* conditions coincide, and hand-picking reliably finds neither-or-one. When the
+input space is this small — a month of start dates — sweep it. The same lesson M2 learned
+about ballots, in a different costume.
+
+### Took "the latest round" to mean the current one
+**What happened:** `resolveCurrentRound` picked the highest-indexed live round. That is right
+for a replacement, which always has a higher index than the round it replaces, and wrong for
+an appended round — so pressing "add a round to the season" abandoned the round the league was
+playing and opened two at once.
+**How it was caught:** the pre-review subagent. No test covered the current round *after* an
+append; both append tests asserted only the row that came back.
+**The rule:** when one function serves two callers whose shapes happen to agree, the agreement
+is a coincidence until something tests the case where they differ. "Highest index" and "the one
+being played" are the same number right up to the moment they are not.
