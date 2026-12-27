@@ -15,3 +15,10 @@ export function isConstraintViolation(error: unknown, constraint: string): boole
 
 /** Named so a retry loop cannot drift from the constraint it is retrying. */
 export const inviteCodeUniqueConstraint = 'leagues_invite_code_unique'
+
+/**
+ * Raised by the trigger in migration 0002, not by a named constraint -- capacity needs
+ * a count and a lock, which a CHECK cannot express. The name leads the exception
+ * message so this matches exactly as the unique indexes do.
+ */
+export const leagueCapacityConstraint = 'league_members_capacity'

@@ -68,6 +68,13 @@ const memberRow = async (userId: string) => {
   return row ?? null
 }
 
+const pinJoinedAt = async (userId: string, instant: string) => {
+  await harness.client.query(
+    `UPDATE league_members SET joined_at = $3 WHERE league_id = $1 AND user_id = $2`,
+    [leagueId, userId, instant],
+  )
+}
+
 const depart = async (userId: string) => {
   await harness.client.query(
     `UPDATE league_members SET status = 'departed', departed_at = now()
@@ -155,17 +162,25 @@ describe('joinLeague', () => {
 
   it('treats a returning member as a new arrival for roster order', async () => {
     await joinLeague(harness.db, { leagueId, userId: grace })
-    const first = (await memberRow(grace))?.joinedAt
     await depart(grace)
     await joinLeague(harness.db, { leagueId, userId: alan })
 
+    // The three existing arrivals are pinned to known instants first. PGlite's now()
+    // resolves to the millisecond where real Postgres resolves to the microsecond, so
+    // writes this close together can genuinely share a timestamp -- and an ordering
+    // assertion over tied values is a coin toss dressed up as a test.
+    await pinJoinedAt(ada, '2026-01-01T00:00:00Z')
+    await pinJoinedAt(grace, '2026-01-02T00:00:00Z')
+    await pinJoinedAt(alan, '2026-01-03T00:00:00Z')
+    const pinned = (await memberRow(grace))!.joinedAt
+
     await joinLeague(harness.db, { leagueId, userId: grace })
 
-    const rejoined = (await memberRow(grace))?.joinedAt
-    expect(rejoined!.getTime()).toBeGreaterThanOrEqual(first!.getTime())
+    expect((await memberRow(grace))!.joinedAt.getTime()).toBeGreaterThan(pinned.getTime())
+
     // Round results are attributed by user_id, never by arrival order, so moving this
     // timestamp loses no history -- and leaving it behind would put someone who left
-    // months ago at the top of a roster they just rejoined.
+    // months ago back at the top of a roster they have only just rejoined.
     const roster = await harness.db
       .select({ userId: leagueMembers.userId })
       .from(leagueMembers)

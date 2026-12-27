@@ -22,5 +22,21 @@ export {
   type LeagueSummary,
   type NewLeague,
 } from './queries/leagues'
+export {
+  commissionerLeave,
+  deleteLeague,
+  getJoinTarget,
+  isSeasonInProgress,
+  joinLeague,
+  kickMember,
+  RosterError,
+  rotateInviteCode,
+  transferCommissioner,
+  type JoinTarget,
+} from './queries/roster'
 export { ensureProfile, getProfile, setDisplayName, type EnsuredProfile } from './queries/profiles'
-export { isConstraintViolation, inviteCodeUniqueConstraint } from './errors'
+export {
+  isConstraintViolation,
+  inviteCodeUniqueConstraint,
+  leagueCapacityConstraint,
+} from './errors'
