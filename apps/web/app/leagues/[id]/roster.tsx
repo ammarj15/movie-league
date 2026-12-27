@@ -12,7 +12,12 @@ export interface RosterMember {
 
 /**
  * The member list, with a Remove button beside each other member when the viewer is
- * the commissioner.
+ * the commissioner **and the roster is still open**.
+ *
+ * The lock matters here as much as the role. Once round 1 opens the roster is fixed for
+ * the season and `canKickMember` refuses, so a Remove button would be a button that
+ * cannot work -- the same class of lie as M1's "you are the member", and reachable for
+ * the first time now that a season can actually start.
  *
  * There is no Leave button for an ordinary member. That is the product decision, not
  * an omission: the commissioner is the only person who can end a membership, theirs
@@ -23,12 +28,15 @@ export function Roster({
   members,
   viewerId,
   viewerIsCommissioner,
+  rosterLocked,
   maxMembers,
 }: {
   leagueId: string
   members: RosterMember[]
   viewerId: string
   viewerIsCommissioner: boolean
+  /** True once round 1 has opened. No joins, no kicks, no hand-overs until the season ends. */
+  rosterLocked: boolean
   maxMembers: number
 }) {
   const router = useRouter()
@@ -75,7 +83,7 @@ export function Roster({
                 <span className="text-xs tracking-wide uppercase opacity-60">Commissioner</span>
               )}
 
-              {viewerIsCommissioner && member.userId !== viewerId && (
+              {viewerIsCommissioner && !rosterLocked && member.userId !== viewerId && (
                 <button
                   type="button"
                   onClick={() => remove(member)}

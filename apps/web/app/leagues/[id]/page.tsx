@@ -1,7 +1,7 @@
 import Link from 'next/link'
 import { notFound, redirect } from 'next/navigation'
-import { getLeagueForMember, resolveCurrentRound } from '@movie-league/db'
-import { membersNeededToStartSeason } from '@movie-league/core'
+import { getLeagueForMember, isSeasonInProgress, resolveCurrentRound } from '@movie-league/db'
+import { membersNeededToStartSeason, rosterIsOpen } from '@movie-league/core'
 import { getSessionUserId } from '@/lib/auth'
 import { getDb } from '@/lib/db'
 import { now } from '@/lib/clock'
@@ -29,6 +29,16 @@ export default async function LeaguePage({ params }: { params: Promise<{ id: str
   // disagree about what round the league is on -- and so a page load is one of the
   // two things that materialises a replacement for an expired round.
   const current = await resolveCurrentRound(getDb(), league.id, now())
+
+  // The roster locks when round 1 OPENS, not when a season is created -- a season
+  // scheduled but not yet open still lets the commissioner change who is in it.
+  //
+  // Asked through `rosterIsOpen`, the same core predicate every roster route consults,
+  // rather than by testing the flag here. The live run for M4 found this page showing
+  // Remove buttons through a running season: the API refused them, so it was a button
+  // that could not work -- the same class of lie as M1's "you are the member", and
+  // reachable for the first time now that a season can actually start.
+  const rosterLocked = !rosterIsOpen(await isSeasonInProgress(getDb(), league.id, now()))
 
   // Narrowed to what the client components actually render. The roster already holds
   // nothing sensitive, but passing the row wholesale is the habit that later ships a
@@ -59,6 +69,7 @@ export default async function LeaguePage({ params }: { params: Promise<{ id: str
         members={members}
         viewerId={userId}
         viewerIsCommissioner={isCommissioner}
+        rosterLocked={rosterLocked}
         maxMembers={league.maxMembers}
       />
 
@@ -99,8 +110,8 @@ export default async function LeaguePage({ params }: { params: Promise<{ id: str
         )}
       </div>
 
-      {/* The roster locks when round 1 opens, so these disappear for the season. */}
-      {isCommissioner && !current && (
+      {/* Kicking, handing over and leaving are all refused once the roster locks. */}
+      {isCommissioner && !rosterLocked && (
         <CommissionerControls
           leagueId={league.id}
           others={members.filter((member) => member.userId !== userId)}
