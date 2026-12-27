@@ -544,3 +544,17 @@ first query fails.
 **Fix:** every column is named explicitly in `schema.ts` and the option is set nowhere, so
 there is one source of truth instead of two that must agree.
 
+### Hardcoded `type: 'email'` when verifying a sign-in code
+**Wrong because:** `signInWithOtp` issues two different token types and does not say which.
+A returning member gets an email OTP, verified with `type: 'email'`. A brand-new address
+gets its account created by the same call, so Supabase sends the **Confirm sign up** email
+and issues a *signup* token, which `'email'` rejects. The result was that every member's
+first ever sign-in failed, and only the first -- the one path nobody can skip.
+**Why the tests missed it:** they mock Supabase, and the mock ignored the `type` argument
+entirely, so it accepted whatever the route sent. A mock that does not model the thing the
+code gets wrong cannot fail. It now takes the argument and answers differently per type,
+and that test fails against the old route.
+**Found:** against the live project, by reading which token column Supabase populated
+(`auth.users.confirmation_token`), after two correct codes were rejected.
+**Fix:** try `'email'`, then `'signup'`. A rejected attempt does not consume the token, so
+the cost is one extra round trip on a first sign-in only.

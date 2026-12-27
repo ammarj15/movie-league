@@ -27,7 +27,15 @@ vi.mock('@/lib/supabase/server', async () => {
       Promise.resolve({
         auth: {
           signInWithOtp: () => Promise.resolve(state.auth.signInWithOtp),
-          verifyOtp: () => Promise.resolve(state.auth.verifyOtp),
+          // Takes the arguments, because which `type` is sent is the whole point of
+          // the first-sign-in bug: a mock that ignores them accepts anything and the
+          // route can hardcode the wrong one forever.
+          verifyOtp: (args: { type: string }) =>
+            Promise.resolve(
+              typeof state.auth.verifyOtp === 'function'
+                ? (state.auth.verifyOtp as (a: { type: string }) => unknown)(args)
+                : state.auth.verifyOtp,
+            ),
         },
       }),
   }

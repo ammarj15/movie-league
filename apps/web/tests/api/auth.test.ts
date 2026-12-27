@@ -111,6 +111,59 @@ describe('POST /api/auth/verify', () => {
     expect(response.body).toMatchObject({ needsDisplayName: false })
   })
 
+  it('verifies a first-ever sign-in, whose token is a signup token', async () => {
+    // signInWithOtp on a new address also creates the account, so Supabase issues a
+    // SIGNUP token and rejects type: 'email'. Hardcoding 'email' broke every member's
+    // first sign-in -- found against the live project, not here, because the mock used
+    // to ignore the type argument entirely.
+    const seen: string[] = []
+    state.auth.verifyOtp = ({ type }: { type: string }) => {
+      seen.push(type)
+      return type === 'signup'
+        ? { data: { user: { id: ada, email: 'ada@example.com' } }, error: null }
+        : { data: { user: null }, error: { message: 'Token has expired or is invalid' } }
+    }
+
+    const response = await read(
+      await verifyCode(jsonRequest({ email: 'ada@example.com', token: '123456' })),
+    )
+
+    expect(response.status).toBe(200)
+    expect(seen).toContain('signup')
+    expect(await getProfile(harness.db, ada)).toMatchObject({ id: ada })
+  })
+
+  it('verifies a returning member without reaching for the signup type', async () => {
+    const seen: string[] = []
+    state.auth.verifyOtp = ({ type }: { type: string }) => {
+      seen.push(type)
+      return type === 'email'
+        ? { data: { user: { id: ada, email: 'ada@example.com' } }, error: null }
+        : { data: { user: null }, error: { message: 'wrong type' } }
+    }
+
+    const response = await read(
+      await verifyCode(jsonRequest({ email: 'ada@example.com', token: '123456' })),
+    )
+
+    expect(response.status).toBe(200)
+    expect(seen).toEqual(['email'])
+  })
+
+  it('rejects a code that fails under both token types', async () => {
+    state.auth.verifyOtp = () => ({
+      data: { user: null },
+      error: { message: 'Token has expired or is invalid' },
+    })
+
+    const response = await read(
+      await verifyCode(jsonRequest({ email: 'ada@example.com', token: '000000' })),
+    )
+
+    expect(response.status).toBe(401)
+    expect(await harness.db.select().from(profiles)).toHaveLength(0)
+  })
+
   it('rejects a wrong code with 401 and writes no profile', async () => {
     state.auth.verifyOtp = { data: { user: null }, error: { message: 'Token has expired' } }
 
