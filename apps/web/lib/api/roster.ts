@@ -17,6 +17,7 @@ import {
 } from '@movie-league/db'
 import { getSessionUserId } from '@/lib/auth'
 import { getDb } from '@/lib/db'
+import { now } from '@/lib/clock'
 import { isUuid, notFound, unauthorized } from '@/lib/api/respond'
 import { serialiseLeagueDetail } from '@/lib/api/leagues'
 
@@ -55,7 +56,7 @@ export async function resolveRoster(leagueId: string): Promise<Resolved> {
     context: {
       userId,
       league,
-      seasonInProgress: await isSeasonInProgress(getDb(), league.id),
+      seasonInProgress: await isSeasonInProgress(getDb(), league.id, now()),
       actorIsCommissioner: league.myRole === 'commissioner',
     },
   }

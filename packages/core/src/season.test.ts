@@ -67,7 +67,12 @@ describe('season settings', () => {
 })
 
 describe('adding a round mid-season', () => {
-  it('allows it up to the hard maximum of eight counting rounds', () => {
+  it('allows it until planned_rounds reaches the hard maximum of eight', () => {
+    // The gate is `planned_rounds`, not how many `rounds` rows exist. SPEC.md:
+    // "Adding a round updates planned_rounds; attempting to exceed 8 is rejected."
+    // A replacement for a cancelled round is appended WITHOUT touching it, which is
+    // how a season's round indexes can pass 8 while the rounds that score stay at 8.
+    expect(canAppendRound(4)).toBe(true)
     expect(canAppendRound(7)).toBe(true)
     expect(canAppendRound(8)).toBe(false)
   })

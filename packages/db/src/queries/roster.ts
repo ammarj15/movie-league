@@ -17,19 +17,6 @@ export class RosterError extends Error {
   override readonly name = 'RosterError'
 }
 
-/**
- * Whether a season is under way, which is what locks the roster.
- *
- * **Always false until M4.** `seasons` and `rounds` do not exist yet, so there is
- * nothing to ask. This is a named function rather than a literal at each call site so
- * that M4 has exactly one body to replace, and so the shape of every caller is already
- * the shape it needs once the answer becomes real. The roster rules in core are already
- * written and tested against both answers -- see `rosterIsOpen`.
- */
-export function isSeasonInProgress(_db: Db, _leagueId: string): Promise<boolean> {
-  return Promise.resolve(false)
-}
-
 export interface JoinTarget {
   readonly league: LeagueRow
   readonly activeMembers: number

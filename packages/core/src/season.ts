@@ -114,13 +114,16 @@ export function validateSeasonSettings(
 }
 
 /**
- * Whether another round may be appended mid-season.
+ * Whether the commissioner may add another round to a running season.
  *
- * The cap counts **counting** rounds, not `rounds` rows: a cancelled or expired round
- * does not count toward season length and its replacement does not count against the
- * maximum, so `index` can exceed 8 while the number of rounds that score stays at 8.
+ * SPEC.md § Season lifecycle: "Adding a round updates `planned_rounds`; attempting to
+ * exceed 8 is rejected." So the cap is read off `planned_rounds` -- the number of rounds
+ * the season intends to *score* -- and not off how many `rounds` rows exist. A cancelled
+ * or expired round does not count toward season length and its replacement is appended
+ * without touching `planned_rounds`, which is how `index` can exceed 8 while the number
+ * of rounds that score stays at 8.
  */
 export const canAppendRound = (
-  countingRounds: number,
+  plannedRounds: number,
   config: { maxSeasonRounds: number } = { maxSeasonRounds },
-): boolean => countingRounds < config.maxSeasonRounds
+): boolean => plannedRounds < config.maxSeasonRounds

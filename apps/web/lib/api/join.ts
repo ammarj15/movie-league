@@ -10,6 +10,7 @@
 
 import { canJoinLeague, LeagueError, validateInviteCode } from '@movie-league/core'
 import { getJoinTarget, isSeasonInProgress } from '@movie-league/db'
+import { now } from '@/lib/clock'
 import { getDb } from '@/lib/db'
 
 export interface JoinableLeague {
@@ -60,7 +61,7 @@ export async function resolveJoin(rawCode: string, userId: string): Promise<Join
   const decision = canJoinLeague({
     activeMembers: target.activeMembers,
     maxMembers: target.league.maxMembers,
-    seasonInProgress: await isSeasonInProgress(db, target.league.id),
+    seasonInProgress: await isSeasonInProgress(db, target.league.id, now()),
     alreadyActiveMember: target.alreadyActiveMember,
   })
 
