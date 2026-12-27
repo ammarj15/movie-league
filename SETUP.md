@@ -185,8 +185,17 @@ EMAIL_FROM="Movie League <league@yourdomain.com>"
      enter them. This removes the 2/hour org-only restriction.
    - Then **Authentication → Rate Limits** and raise the hourly email limit from its 30
      default to something comfortable (100 is plenty for a few leagues).
-   - Finally **Authentication → Emails → Templates → Magic Link**, and change the template to
-     show `{{ .Token }}` (the 6-digit code) rather than the link.
+   - Finally **Authentication → Emails → Templates**, and change **both** the **Magic
+     Link** and the **Confirm sign up** templates to show `{{ .Token }}` (the 6-digit
+     code) rather than the link. Both, not just Magic Link: `signInWithOtp` on an address
+     that has never signed in also *creates* the account, so a first-ever sign-in gets the
+     **Confirm sign up** email. Edit only Magic Link and every member's first sign-in
+     arrives as a link they cannot use.
+
+**Check the SMTP host character by character.** A typo there fails as a generic
+`500 Error sending confirmation email` from the API, with the real cause -- `dial tcp:
+lookup stmp.resend.com: no such host` -- visible only in **Logs → Auth**. Not the API
+Edge log, which shows the 500 and nothing else.
 
 ---
 

@@ -30,15 +30,11 @@ export async function POST(request: Request): Promise<Response> {
   if (!token || !/^\d{6}$/u.test(token)) return badRequest('a 6-digit code is required')
 
   const supabase = await createSupabaseServerClient()
-  const { data, error } = await supabase.auth.verifyOtp({ email, token, type: 'email' })
+  const user = await verifyEitherTokenType(supabase, email, token)
 
-  if (error || !data.user) return json({ error: 'invalid_code' }, 401)
+  if (!user) return json({ error: 'invalid_code' }, 401)
 
-  const { profile, created } = await ensureProfile(
-    getDb(),
-    data.user.id,
-    fallbackDisplayName(email),
-  )
+  const { profile, created } = await ensureProfile(getDb(), user.id, fallbackDisplayName(email))
 
   return ok({
     userId: profile.id,
@@ -47,4 +43,30 @@ export async function POST(request: Request): Promise<Response> {
     // their email's local part as their display name must not be asked again every time.
     needsDisplayName: created,
   })
+}
+
+/**
+ * Verify a 6-digit code without knowing whether its owner already existed.
+ *
+ * `signInWithOtp` issues two different kinds of token and does not tell the caller which.
+ * For a returning member it is an email OTP, verified with `type: 'email'`. For a
+ * brand-new address the same call also creates the account, so Supabase sends the
+ * **Confirm sign up** email and issues a signup token, verified with `type: 'signup'` --
+ * and `'email'` is rejected outright. Hardcoding either one breaks half the sign-ins, and
+ * the half `'email'` breaks is everybody's first ever attempt.
+ *
+ * Returning members are the common case, so they are tried first; a first sign-in costs
+ * one extra round trip. A rejected attempt does not consume the token.
+ */
+async function verifyEitherTokenType(
+  supabase: Awaited<ReturnType<typeof createSupabaseServerClient>>,
+  email: string,
+  token: string,
+): Promise<{ id: string } | null> {
+  for (const type of ['email', 'signup'] as const) {
+    const { data, error } = await supabase.auth.verifyOtp({ email, token, type })
+    if (!error && data.user) return data.user
+  }
+
+  return null
 }
