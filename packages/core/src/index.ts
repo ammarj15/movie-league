@@ -37,6 +37,26 @@ export {
   LeagueError,
 } from './league'
 export {
+  canCommissionerLeave,
+  canJoinLeague,
+  canKickMember,
+  canTransferCommissioner,
+  normaliseInviteCode,
+  rosterIsOpen,
+  validateInviteCode,
+  type JoinDecision,
+  type JoinInput,
+  type JoinRefusal,
+  type KickInput,
+  type KickRefusal,
+  type LeaveDecision,
+  type LeaveInput,
+  type LeaveRefusal,
+  type Permission,
+  type TransferInput,
+  type TransferRefusal,
+} from './roster'
+export {
   roundBreakdown,
   scoreRound,
   ScoringError,
