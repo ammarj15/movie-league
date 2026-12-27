@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createTestDb, type TestDb } from './testing/pglite'
 import { rejectionMessage } from './testing/rejection'
 import { eq } from 'drizzle-orm'
-import { leagueMembers, leagues, profiles } from './schema'
+import { leagueMembers, leagues, profiles, rounds, seasons } from './schema'
 
 let harness: TestDb
 
@@ -20,7 +20,7 @@ afterEach(async () => {
   await harness.close()
 })
 
-const tables = ['profiles', 'leagues', 'league_members'] as const
+const tables = ['profiles', 'leagues', 'league_members', 'seasons', 'rounds'] as const
 
 const seedProfile = async (id: string, displayName: string) => {
   await harness.db.insert(profiles).values({ id, displayName })
@@ -360,5 +360,248 @@ describe('league capacity', () => {
     await harness.db.insert(leagueMembers).values({ leagueId: other!.id, userId: id(6) })
 
     expect(await harness.db.select().from(leagueMembers)).toHaveLength(6)
+  })
+})
+
+describe('seasons', () => {
+  let leagueId: string
+
+  beforeEach(async () => {
+    await seedProfile(id(1), 'Ada')
+    const [league] = await harness.db
+      .insert(leagues)
+      .values({
+        name: 'Thursday Film Club',
+        commissionerId: id(1),
+        timeZone: 'America/New_York',
+        inviteCode: 'ABC234',
+      })
+      .returning()
+    leagueId = league!.id
+  })
+
+  const season = (overrides: Partial<typeof seasons.$inferInsert> = {}) => ({
+    leagueId,
+    number: 1,
+    ...overrides,
+  })
+
+  it('defaults to six rounds with drop-lowest on, as SPEC.md recommends', async () => {
+    const [row] = await harness.db.insert(seasons).values(season()).returning()
+    expect(row?.plannedRounds).toBe(6)
+    expect(row?.dropLowest).toBe(true)
+    expect(row?.status).toBeNull()
+    expect(row?.championIds).toEqual([])
+  })
+
+  it.each([3, 9, 0, -1])('rejects a planned length of %i rounds', async (plannedRounds) => {
+    expect(
+      await rejectionMessage(harness.db.insert(seasons).values(season({ plannedRounds }))),
+    ).toMatch(/seasons_planned_rounds_in_bounds/)
+  })
+
+  it('rejects a second season with the same number in one league', async () => {
+    await harness.db
+      .insert(seasons)
+      .values(season({ status: 'complete', endedAt: new Date('2027-06-01T00:00:00Z') }))
+
+    expect(
+      await rejectionMessage(
+        harness.db
+          .insert(seasons)
+          .values(season({ status: 'abandoned', endedAt: new Date('2027-07-01T00:00:00Z') })),
+      ),
+    ).toMatch(/seasons_number_per_league/)
+  })
+
+  it('rejects a second RUNNING season in one league', async () => {
+    // "Multiple concurrent seasons in one league" is out of scope for v1. The partial
+    // unique index makes it unrepresentable rather than merely unimplemented.
+    await harness.db.insert(seasons).values(season())
+
+    expect(
+      await rejectionMessage(harness.db.insert(seasons).values(season({ number: 2 }))),
+    ).toMatch(/seasons_one_running_per_league/)
+  })
+
+  it('allows a new season once the previous one ended', async () => {
+    await harness.db
+      .insert(seasons)
+      .values(season({ status: 'complete', endedAt: new Date('2027-06-01T00:00:00Z') }))
+
+    const [row] = await harness.db
+      .insert(seasons)
+      .values(season({ number: 2 }))
+      .returning()
+    expect(row?.number).toBe(2)
+  })
+
+  it('rejects a finished season with no end time', async () => {
+    expect(
+      await rejectionMessage(harness.db.insert(seasons).values(season({ status: 'complete' }))),
+    ).toMatch(/seasons_ended_at_matches_status/)
+  })
+
+  it('rejects a running season that carries an end time', async () => {
+    expect(
+      await rejectionMessage(
+        harness.db.insert(seasons).values(season({ endedAt: new Date('2027-06-01T00:00:00Z') })),
+      ),
+    ).toMatch(/seasons_ended_at_matches_status/)
+  })
+
+  it('records a shared title, because a season can end in a tie', async () => {
+    const [row] = await harness.db
+      .insert(seasons)
+      .values(
+        season({
+          status: 'complete',
+          endedAt: new Date('2027-06-01T00:00:00Z'),
+          championIds: [id(1), id(2)],
+        }),
+      )
+      .returning()
+
+    expect(row?.championIds).toEqual([id(1), id(2)])
+  })
+
+  it('goes when the league goes', async () => {
+    await harness.db.insert(seasons).values(season())
+    await harness.db.delete(leagues).where(eq(leagues.id, leagueId))
+    expect(await harness.db.select().from(seasons)).toHaveLength(0)
+  })
+})
+
+describe('rounds', () => {
+  let seasonId: string
+
+  const times = {
+    opensAt: new Date('2027-01-04T15:00:00Z'),
+    submissionClosesAt: new Date('2027-01-08T01:00:00Z'),
+    votingOpensAt: new Date('2027-01-29T01:00:00Z'),
+    votingClosesAt: new Date('2027-02-02T01:00:00Z'),
+    originalSubmissionDeadline: new Date('2027-01-08T01:00:00Z'),
+  }
+
+  beforeEach(async () => {
+    await seedProfile(id(1), 'Ada')
+    const [league] = await harness.db
+      .insert(leagues)
+      .values({
+        name: 'Thursday Film Club',
+        commissionerId: id(1),
+        timeZone: 'America/New_York',
+        inviteCode: 'ABC234',
+      })
+      .returning()
+    const [season] = await harness.db
+      .insert(seasons)
+      .values({ leagueId: league!.id, number: 1 })
+      .returning()
+    seasonId = season!.id
+  })
+
+  const round = (overrides: Partial<typeof rounds.$inferInsert> = {}) => ({
+    seasonId,
+    index: 1,
+    prompt: 'best heist movie',
+    ...times,
+    ...overrides,
+  })
+
+  it('starts active, unextended, and with no prompt required', async () => {
+    const [row] = await harness.db
+      .insert(rounds)
+      .values(round({ prompt: null }))
+      .returning()
+    expect(row?.status).toBe('active')
+    expect(row?.extensionCount).toBe(0)
+    expect(row?.prompt).toBeNull()
+    expect(row?.cancelledAt).toBeNull()
+  })
+
+  it('rejects two rounds at the same index in one season', async () => {
+    await harness.db.insert(rounds).values(round())
+    expect(await rejectionMessage(harness.db.insert(rounds).values(round()))).toMatch(
+      /rounds_index_per_season/,
+    )
+  })
+
+  it.each([0, -1])('rejects an index of %i', async (index) => {
+    expect(await rejectionMessage(harness.db.insert(rounds).values(round({ index })))).toMatch(
+      /rounds_index_is_positive/,
+    )
+  })
+
+  it('rejects a cancelled round with no cancellation time', async () => {
+    expect(
+      await rejectionMessage(harness.db.insert(rounds).values(round({ status: 'cancelled' }))),
+    ).toMatch(/rounds_cancelled_at_matches_status/)
+  })
+
+  it('rejects a live round that carries a cancellation time', async () => {
+    expect(
+      await rejectionMessage(
+        harness.db.insert(rounds).values(round({ cancelledAt: new Date('2027-01-06T00:00:00Z') })),
+      ),
+    ).toMatch(/rounds_cancelled_at_matches_status/)
+  })
+
+  it('rejects a status outside the enum', async () => {
+    expect(
+      await rejectionMessage(
+        harness.client.query(
+          `INSERT INTO rounds (season_id, index, opens_at, submission_closes_at,
+             voting_opens_at, voting_closes_at, original_submission_deadline, status)
+           VALUES ($1, 2, now(), now(), now(), now(), now(), 'watching')`,
+          [seasonId],
+        ),
+      ),
+    ).toMatch(/round_status/)
+  })
+
+  it('replaces a round at most once', async () => {
+    // Two concurrent requests both finding an expired round with no replacement
+    // would otherwise each append one, and the season would grow a duplicate.
+    const [cancelled] = await harness.db
+      .insert(rounds)
+      .values(round({ status: 'cancelled', cancelledAt: new Date('2027-01-06T00:00:00Z') }))
+      .returning()
+
+    await harness.db.insert(rounds).values(round({ index: 2, replacesRoundId: cancelled!.id }))
+
+    expect(
+      await rejectionMessage(
+        harness.db.insert(rounds).values(round({ index: 3, replacesRoundId: cancelled!.id })),
+      ),
+    ).toMatch(/rounds_replaces_at_most_once/)
+  })
+
+  it('leaves several rounds replacing nothing alone', async () => {
+    // The unique index is partial. Without the WHERE clause every round after the
+    // first would collide on a null replaces_round_id.
+    await harness.db.insert(rounds).values(round({ index: 1 }))
+    await harness.db.insert(rounds).values(round({ index: 2 }))
+    expect(await harness.db.select().from(rounds)).toHaveLength(2)
+  })
+
+  it('accepts a submission deadline pushed past the stored voting_opens_at', async () => {
+    // Deliberately NOT a constraint violation. The stored timestamps are floors, not
+    // a sequence: a commissioner extending submissions by ten days legally pushes
+    // submission_closes_at past voting_opens_at, and the derivation's max() at every
+    // link moves the rest of the chain. A CHECK on ordering would reject a state
+    // SPEC.md requires to be reachable.
+    const [row] = await harness.db
+      .insert(rounds)
+      .values(round({ submissionClosesAt: new Date('2027-02-10T01:00:00Z') }))
+      .returning()
+
+    expect(row?.submissionClosesAt.toISOString()).toBe('2027-02-10T01:00:00.000Z')
+  })
+
+  it('goes when the season goes', async () => {
+    await harness.db.insert(rounds).values(round())
+    await harness.db.delete(seasons).where(eq(seasons.id, seasonId))
+    expect(await harness.db.select().from(rounds)).toHaveLength(0)
   })
 })

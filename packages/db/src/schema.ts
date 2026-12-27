@@ -14,6 +14,7 @@
 
 import { sql } from 'drizzle-orm'
 import {
+  boolean,
   check,
   index,
   integer,
@@ -22,9 +23,18 @@ import {
   primaryKey,
   text,
   timestamp,
+  unique,
+  uniqueIndex,
   uuid,
+  type AnyPgColumn,
 } from 'drizzle-orm/pg-core'
-import { maxLeagueSize, minLeagueSize } from '@movie-league/core'
+import {
+  defaultSeasonRounds,
+  maxLeagueSize,
+  maxSeasonRounds,
+  minLeagueSize,
+  minSeasonRounds,
+} from '@movie-league/core'
 
 // Every column is named explicitly rather than relying on a casing convention. The
 // convention has to be configured in two places -- drizzle-kit for the DDL and drizzle()
@@ -114,10 +124,156 @@ export const leagueMembers = pgTable(
   ],
 ).enableRLS()
 
-export const schema = { profiles, leagues, leagueMembers, memberRole, memberStatus }
+/**
+ * `complete` and `abandoned` are the only two values stored, and both are terminal.
+ * NULL means the season is running. Whether a running season is in setup or under way
+ * is **derived** from whether round 1 has opened -- see `isSeasonInProgress`.
+ */
+export const seasonStatus = pgEnum('season_status', ['complete', 'abandoned'])
+
+export const seasons = pgTable(
+  'seasons',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    leagueId: uuid('league_id')
+      .notNull()
+      .references(() => leagues.id, { onDelete: 'cascade' }),
+    /** 1 for a league's first season, counting up. */
+    number: integer('number').notNull(),
+    /**
+     * A **minimum**, not a ceiling: the commissioner may add rounds up to the hard
+     * maximum of 8. Counts COUNTING rounds only -- an auto-appended replacement for a
+     * cancelled or expired round does not increment it.
+     */
+    plannedRounds: integer('planned_rounds').notNull().default(defaultSeasonRounds),
+    dropLowest: boolean('drop_lowest').notNull().default(true),
+    status: seasonStatus('status'),
+    /**
+     * Descriptive only, never an input. It can only ever equal round 1's `opens_at`,
+     * which is what the derivation actually reads.
+     */
+    settingsLockedAt: timestamp('settings_locked_at', { withTimezone: true }),
+    /** An array because a title can be shared -- SPEC.md § Season lifecycle. */
+    championIds: uuid('champion_ids').array().notNull().default([]),
+    // Not the shared `createdAt()` helper: SPEC.md § Data model names this column
+    // `started_at`, and the helper hardcodes `created_at` for every other table.
+    startedAt: timestamp('started_at', { withTimezone: true }).notNull().defaultNow(),
+    endedAt: timestamp('ended_at', { withTimezone: true }),
+  },
+  (table) => [
+    unique('seasons_number_per_league').on(table.leagueId, table.number),
+    check(
+      'seasons_planned_rounds_in_bounds',
+      sql`${table.plannedRounds} BETWEEN ${sql.raw(String(minSeasonRounds))} AND ${sql.raw(String(maxSeasonRounds))}`,
+    ),
+    // A terminal status and an end time are the same fact recorded twice, so the
+    // database keeps them honest about each other -- the same discipline as
+    // league_members' departed_at.
+    check(
+      'seasons_ended_at_matches_status',
+      sql`(${table.status} IS NULL) = (${table.endedAt} IS NULL)`,
+    ),
+    // "Multiple concurrent seasons in one league" is out of scope for v1. A partial
+    // unique index makes it unrepresentable rather than merely unimplemented: at most
+    // one season per league may be running at a time.
+    uniqueIndex('seasons_one_running_per_league')
+      .on(table.leagueId)
+      .where(sql`${table.status} IS NULL`),
+  ],
+).enableRLS()
+
+/**
+ * Only the states that are NOT derivable. `scheduled`, `submitting`, `watching`,
+ * `voting` and `awaiting finalisation` are computed from the timestamps -- storing one
+ * would let a stale column disagree with the clock. See `roundPhase` in core.
+ */
+export const roundStatus = pgEnum('round_status', ['active', 'cancelled', 'finalised'])
+
+export const rounds = pgTable(
+  'rounds',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    seasonId: uuid('season_id')
+      .notNull()
+      .references(() => seasons.id, { onDelete: 'cascade' }),
+    /**
+     * Play order, from 1. Can exceed `planned_rounds` and even the hard maximum of 8:
+     * a cancelled round keeps its index and its replacement takes the next one.
+     */
+    index: integer('index').notNull(),
+    /** Null until the commissioner writes one. A round with no prompt cannot open. */
+    prompt: text('prompt'),
+    /**
+     * An INPUT. The phase function reads it as given, and it is the instant the roster
+     * and drop-lowest lock when it belongs to round 1.
+     */
+    opensAt: timestamp('opens_at', { withTimezone: true }).notNull(),
+    /**
+     * These three are a FLOOR, not a schedule. Every effective deadline is
+     * `max(stored, derived)`, so a stored value can only ever push a deadline LATER.
+     * That is how a commissioner's manual extension survives the cascade, and why a
+     * lagging tick can never shorten anyone's window.
+     */
+    submissionClosesAt: timestamp('submission_closes_at', { withTimezone: true }).notNull(),
+    votingOpensAt: timestamp('voting_opens_at', { withTimezone: true }).notNull(),
+    votingClosesAt: timestamp('voting_closes_at', { withTimezone: true }).notNull(),
+    /** Anchors the 30-day backstop. Rebased with the rest when a prompt is set. */
+    originalSubmissionDeadline: timestamp('original_submission_deadline', {
+      withTimezone: true,
+    }).notNull(),
+    /**
+     * RECORDS how many extensions have been announced; never an input to phase,
+     * scoring or the notification occurrence key. It under-counts whenever a tick was
+     * missed, which is exactly why the authoritative value is derived instead.
+     */
+    extensionCount: integer('extension_count').notNull().default(0),
+    status: roundStatus('status').notNull().default('active'),
+    cancelledAt: timestamp('cancelled_at', { withTimezone: true }),
+    replacesRoundId: uuid('replaces_round_id').references((): AnyPgColumn => rounds.id, {
+      onDelete: 'set null',
+    }),
+  },
+  (table) => [
+    unique('rounds_index_per_season').on(table.seasonId, table.index),
+    check('rounds_index_is_positive', sql`${table.index} >= 1`),
+    check(
+      'rounds_cancelled_at_matches_status',
+      sql`(${table.status} = 'cancelled') = (${table.cancelledAt} IS NOT NULL)`,
+    ),
+    // A round is replaced at most once. Without this, two concurrent requests both
+    // finding an expired round with no replacement would each append one, and the
+    // season would silently grow a duplicate.
+    uniqueIndex('rounds_replaces_at_most_once')
+      .on(table.replacesRoundId)
+      .where(sql`${table.replacesRoundId} IS NOT NULL`),
+    // "Which round is this league on" is asked on every page load.
+    index('rounds_season_id_idx').on(table.seasonId),
+  ],
+  // NOTE: there is deliberately NO check that the four timestamps are in order. They
+  // are floors, not a sequence: a commissioner extending submissions by ten days
+  // legally pushes submission_closes_at past the stored voting_opens_at, because the
+  // derivation takes max() at every link and the cascade moves the rest. A constraint
+  // here would reject a state SPEC.md requires to be reachable.
+).enableRLS()
+
+export const schema = {
+  profiles,
+  leagues,
+  leagueMembers,
+  seasons,
+  rounds,
+  memberRole,
+  memberStatus,
+  seasonStatus,
+  roundStatus,
+}
 
 export type ProfileRow = typeof profiles.$inferSelect
 export type LeagueRow = typeof leagues.$inferSelect
 export type LeagueMemberRow = typeof leagueMembers.$inferSelect
+export type SeasonRow = typeof seasons.$inferSelect
+export type RoundRow = typeof rounds.$inferSelect
 export type MemberRole = (typeof memberRole.enumValues)[number]
 export type MemberStatus = (typeof memberStatus.enumValues)[number]
+export type SeasonStatus = (typeof seasonStatus.enumValues)[number]
+export type RoundStatus = (typeof roundStatus.enumValues)[number]
