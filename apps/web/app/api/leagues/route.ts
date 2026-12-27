@@ -1,9 +1,4 @@
-import {
-  formatInviteCode,
-  inviteCodeBytesNeeded,
-  validateLeagueName,
-  validateTimeZone,
-} from '@movie-league/core'
+import { validateLeagueName, validateTimeZone } from '@movie-league/core'
 import {
   createLeague,
   getLeagueForMember,
@@ -25,6 +20,7 @@ import {
   unauthorized,
 } from '@/lib/api/respond'
 import { serialiseLeague } from '@/lib/api/leagues'
+import { newInviteCode } from '@/lib/api/roster'
 
 export async function GET(_request: Request): Promise<Response> {
   const userId = await getSessionUserId()
@@ -88,9 +84,4 @@ async function createLeagueWithFreshCode(
   }
 
   return null
-}
-
-/** Cryptographic bytes from the platform; core turns them into a code. */
-function newInviteCode(): string {
-  return formatInviteCode(crypto.getRandomValues(new Uint8Array(inviteCodeBytesNeeded)))
 }
