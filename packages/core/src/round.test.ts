@@ -1,0 +1,342 @@
+import { describe, expect, it } from 'vitest'
+import {
+  canCancelRound,
+  canEndSeasonEarly,
+  canExtendDeadline,
+  effectiveDeadlines,
+  roundPhase,
+  type RoundPhase,
+  type RoundState,
+  type RoundTimes,
+} from './round'
+
+/**
+ * SPEC.md § "Phase is derived, not stored". Everything here is a pure function of
+ * `(prompt presence, stored deadlines, submissions ordered by created_at, now)` -- there
+ * is no scheduler in this file and there does not need to be one, which is the property
+ * the whole design exists to buy.
+ *
+ * The fixture is a New York league whose round 1 opens 2027-01-04 10:00 local. January
+ * is deliberate: the arithmetic here is about extensions and phases, and a DST boundary
+ * in the middle of it would make every expectation harder to read than it needs to be.
+ * Crossing one is `time.test.ts`'s job, and the season chain's.
+ */
+const ny = 'America/New_York'
+
+const times: RoundTimes = {
+  opensAt: new Date('2027-01-04T15:00:00Z'),
+  // 2027-01-07 20:00 local, three local days on at the deadline hour.
+  submissionClosesAt: new Date('2027-01-08T01:00:00Z'),
+  // + 21 local days.
+  votingOpensAt: new Date('2027-01-29T01:00:00Z'),
+  // + 4 local days.
+  votingClosesAt: new Date('2027-02-02T01:00:00Z'),
+  originalSubmissionDeadline: new Date('2027-01-08T01:00:00Z'),
+}
+
+/** + 30 local days from the original deadline: 2027-02-06 20:00 local. */
+const backstop = new Date('2027-02-07T01:00:00Z')
+
+const round = (overrides: Partial<RoundState> = {}): RoundState => ({
+  status: 'active',
+  prompt: 'best heist movie',
+  timeZone: ny,
+  times,
+  submittedAt: [],
+  ...overrides,
+})
+
+/** Three submissions, all arriving at the given instant or before it. */
+const threeBy = (iso: string): readonly Date[] => [
+  new Date('2027-01-05T12:00:00Z'),
+  new Date('2027-01-05T18:00:00Z'),
+  new Date(iso),
+]
+
+const at = (iso: string): Date => new Date(iso)
+
+describe('the phase a round is in', () => {
+  it('is scheduled before it opens', () => {
+    expect(roundPhase(round(), at('2027-01-04T14:59:59Z'))).toBe('scheduled')
+  })
+
+  it('is submitting from the moment it opens', () => {
+    expect(roundPhase(round(), times.opensAt)).toBe('submitting')
+  })
+
+  it('stays scheduled forever while the prompt is missing', () => {
+    // SPEC.md: "A round with a null prompt cannot open: the season stalls in
+    // `scheduled` and the commissioner is emailed daily until a prompt is set."
+    // The timestamps are long past here and must not matter.
+    const promptless = round({ prompt: null, submittedAt: threeBy('2027-01-06T09:00:00Z') })
+    expect(roundPhase(promptless, at('2027-06-01T00:00:00Z'))).toBe('scheduled')
+  })
+
+  it('is submitting right up to the deadline, then watching', () => {
+    const full = round({ submittedAt: threeBy('2027-01-06T09:00:00Z') })
+    expect(roundPhase(full, at('2027-01-08T00:59:59Z'))).toBe('submitting')
+    expect(roundPhase(full, times.submissionClosesAt)).toBe('watching')
+  })
+
+  it('is watching until voting opens, then voting', () => {
+    const full = round({ submittedAt: threeBy('2027-01-06T09:00:00Z') })
+    expect(roundPhase(full, at('2027-01-29T00:59:59Z'))).toBe('watching')
+    expect(roundPhase(full, times.votingOpensAt)).toBe('voting')
+  })
+
+  it('awaits finalisation once voting closes', () => {
+    const full = round({ submittedAt: threeBy('2027-01-06T09:00:00Z') })
+    expect(roundPhase(full, at('2027-02-02T00:59:59Z'))).toBe('voting')
+    expect(roundPhase(full, times.votingClosesAt)).toBe('awaiting_finalisation')
+  })
+
+  it('reports the two stored statuses whatever the clock says', () => {
+    // These are the only two states `rounds.status` holds, because they record a
+    // human decision and a completed write rather than the passage of time.
+    const full = { submittedAt: threeBy('2027-01-06T09:00:00Z') }
+    expect(roundPhase(round({ ...full, status: 'finalised' }), times.opensAt)).toBe('finalised')
+    expect(roundPhase(round({ ...full, status: 'cancelled' }), times.opensAt)).toBe('cancelled')
+  })
+})
+
+describe('a round that cannot fill', () => {
+  it('keeps extending past its deadline rather than running thin', () => {
+    // SPEC.md § Short rounds: a round needs 3 submissions to leave `submitting`.
+    const thin = round({ submittedAt: [at('2027-01-05T12:00:00Z'), at('2027-01-05T18:00:00Z')] })
+    expect(roundPhase(thin, at('2027-01-20T00:00:00Z'))).toBe('submitting')
+  })
+
+  it('expires once the backstop passes', () => {
+    const thin = round({ submittedAt: [at('2027-01-05T12:00:00Z')] })
+    expect(roundPhase(thin, at('2027-02-07T00:59:59Z'))).toBe('submitting')
+    expect(roundPhase(thin, backstop)).toBe('expired')
+  })
+
+  it('expires with no submissions at all', () => {
+    expect(roundPhase(round(), backstop)).toBe('expired')
+  })
+
+  it('defers expiry when the commissioner pushed the deadline past the backstop', () => {
+    // SPEC.md: expiry keys off the EFFECTIVE close, not the raw backstop. "The
+    // backstop caps the automatic extension; it does not override a human decision."
+    const extended = round({
+      submittedAt: [at('2027-01-05T12:00:00Z')],
+      times: { ...times, submissionClosesAt: at('2027-03-02T01:00:00Z') },
+    })
+    expect(roundPhase(extended, at('2027-02-10T00:00:00Z'))).toBe('submitting')
+    expect(roundPhase(extended, at('2027-03-02T01:00:00Z'))).toBe('expired')
+  })
+
+  it('can never expire once it reached three films', () => {
+    // SPEC.md: "A round that has reached `watching` can never be cancelled or
+    // expire." Films have been submitted and people are watching them.
+    const full = round({ submittedAt: threeBy('2027-01-06T09:00:00Z') })
+    expect(roundPhase(full, at('2027-09-01T00:00:00Z'))).toBe('awaiting_finalisation')
+  })
+
+  it('cannot expire while still inside its original window', () => {
+    expect(roundPhase(round(), at('2027-01-05T00:00:00Z'))).toBe('submitting')
+  })
+})
+
+describe('the effective deadlines', () => {
+  it('leaves a round that filled on time exactly as stored', () => {
+    const full = round({ submittedAt: threeBy('2027-01-06T09:00:00Z') })
+    const schedule = effectiveDeadlines(full, at('2027-01-06T10:00:00Z'))
+
+    expect(schedule.submissionCloses.toISOString()).toBe(times.submissionClosesAt.toISOString())
+    expect(schedule.votingOpens.toISOString()).toBe(times.votingOpensAt.toISOString())
+    expect(schedule.votingCloses.toISOString()).toBe(times.votingClosesAt.toISOString())
+    expect(schedule.extensionIndex).toBe(0)
+  })
+
+  it('reports the backstop as thirty local days past the original deadline', () => {
+    expect(effectiveDeadlines(round(), times.opensAt).backstop.toISOString()).toBe(
+      backstop.toISOString(),
+    )
+  })
+
+  it('extends by one increment when the third film arrives just late', () => {
+    // The third film lands 2027-01-09, a day after the deadline. One 3-day
+    // increment covers it: 2027-01-10 20:00 local.
+    const late = round({ submittedAt: threeBy('2027-01-09T12:00:00Z') })
+    const schedule = effectiveDeadlines(late, at('2027-01-09T12:00:00Z'))
+
+    expect(schedule.submissionCloses.toISOString()).toBe('2027-01-11T01:00:00.000Z')
+    expect(schedule.extensionIndex).toBe(1)
+  })
+
+  it('takes as many increments as it needs, in one step', () => {
+    // 2027-01-15 20:00 local is eight days past the deadline, so the first
+    // increment that clears it is the third: 2027-01-16 20:00 local. A loop that
+    // extended once per missed tick would give a different -- and scheduler-
+    // dependent -- answer.
+    const veryLate = round({ submittedAt: threeBy('2027-01-16T01:00:00Z') })
+    const schedule = effectiveDeadlines(veryLate, at('2027-01-16T01:00:00Z'))
+
+    expect(schedule.submissionCloses.toISOString()).toBe('2027-01-17T01:00:00.000Z')
+    expect(schedule.extensionIndex).toBe(3)
+  })
+
+  it('never extends past the backstop', () => {
+    const thin = round({ submittedAt: [at('2027-01-05T12:00:00Z')] })
+    const schedule = effectiveDeadlines(thin, at('2027-04-01T00:00:00Z'))
+    expect(schedule.submissionCloses.toISOString()).toBe(backstop.toISOString())
+  })
+
+  it('cascades an extension to every downstream deadline', () => {
+    // SPEC.md: a 10-day extension must not silently shrink the 21-day watching
+    // window. Watching and voting are derived from the effective close, so the
+    // whole chain shifts together.
+    const late = round({ submittedAt: threeBy('2027-01-09T12:00:00Z') })
+    const schedule = effectiveDeadlines(late, at('2027-01-09T12:00:00Z'))
+
+    expect(schedule.votingOpens.toISOString()).toBe('2027-02-01T01:00:00.000Z')
+    expect(schedule.votingCloses.toISOString()).toBe('2027-02-05T01:00:00.000Z')
+    expect(schedule.votingOpens.getTime() - schedule.submissionCloses.getTime()).toBe(
+      21 * 24 * 3_600_000,
+    )
+  })
+
+  it('respects a commissioner who pushed a live voting deadline out by hand', () => {
+    // The max() at every link is what lets the cascade and a manual extension
+    // coexist. A round in `watching` or `voting` can never be cancelled, so this
+    // is the only tool available for a stuck one -- recomputing the chain purely
+    // from the template would discard it.
+    const stuck = round({
+      submittedAt: threeBy('2027-01-06T09:00:00Z'),
+      times: { ...times, votingClosesAt: at('2027-02-20T01:00:00Z') },
+    })
+    const schedule = effectiveDeadlines(stuck, at('2027-02-02T00:00:00Z'))
+
+    expect(schedule.votingCloses.toISOString()).toBe('2027-02-20T01:00:00.000Z')
+    expect(roundPhase(stuck, at('2027-02-10T00:00:00Z'))).toBe('voting')
+  })
+})
+
+describe('the guarantee that a missing scheduler changes nothing', () => {
+  /**
+   * SPEC.md states this as the point of the whole design: "a missed or delayed
+   * scheduler run never changes any member's score, deadline or phase. It delays
+   * email, nothing else." These are the tests that make it true rather than
+   * aspirational.
+   */
+  const thirdFilm = '2027-01-09T12:00:00Z'
+  const lagging = round({ submittedAt: threeBy(thirdFilm) })
+  /** The same round, with a tick having written the derived value to the column. */
+  const ticked = round({
+    submittedAt: threeBy(thirdFilm),
+    times: {
+      ...times,
+      submissionClosesAt: at('2027-01-11T01:00:00Z'),
+      votingOpensAt: at('2027-02-01T01:00:00Z'),
+      votingClosesAt: at('2027-02-05T01:00:00Z'),
+    },
+  })
+
+  const instants = [
+    '2027-01-09T13:00:00Z',
+    '2027-01-11T01:00:00Z',
+    '2027-01-25T00:00:00Z',
+    '2027-02-01T01:00:00Z',
+    '2027-02-05T01:00:00Z',
+  ]
+
+  it('derives the same deadlines whether or not the tick ran', () => {
+    for (const iso of instants) {
+      expect(effectiveDeadlines(lagging, at(iso))).toEqual(effectiveDeadlines(ticked, at(iso)))
+    }
+  })
+
+  it('derives the same phase whether or not the tick ran', () => {
+    for (const iso of instants) {
+      expect(roundPhase(lagging, at(iso))).toBe(roundPhase(ticked, at(iso)))
+    }
+  })
+
+  it('is monotone: the third film arriving never pulls a deadline back', () => {
+    // The naive rule -- extend only while there are fewer than 3 films -- fails
+    // here. With the scheduler down, a round sitting at 2 films shows an extended
+    // deadline; the third film arrives, the condition goes false, and the deadline
+    // snaps back to the stored past value, jumping the round straight to
+    // `watching` and robbing members 4 and 5 of a window they would have had.
+    const now = at('2027-01-09T12:00:00Z')
+    const before = effectiveDeadlines(
+      round({ submittedAt: [at('2027-01-05T12:00:00Z'), at('2027-01-05T18:00:00Z')] }),
+      now,
+    )
+    const after = effectiveDeadlines(round({ submittedAt: threeBy(now.toISOString()) }), now)
+
+    expect(after.submissionCloses.getTime()).toBeGreaterThanOrEqual(
+      before.submissionCloses.getTime(),
+    )
+    expect(roundPhase(round({ submittedAt: threeBy(now.toISOString()) }), now)).toBe('submitting')
+  })
+
+  it('never goes backwards as the clock advances', () => {
+    const thin = round({ submittedAt: [at('2027-01-05T12:00:00Z')] })
+    let previous = 0
+    for (let day = 4; day <= 40; day += 1) {
+      const now = new Date(times.opensAt.getTime() + (day - 4) * 24 * 3_600_000)
+      const close = effectiveDeadlines(thin, now).submissionCloses.getTime()
+      expect(close).toBeGreaterThanOrEqual(previous)
+      previous = close
+    }
+  })
+})
+
+describe('what the commissioner may do to a round', () => {
+  const phases: readonly RoundPhase[] = [
+    'scheduled',
+    'submitting',
+    'watching',
+    'voting',
+    'awaiting_finalisation',
+    'finalised',
+    'cancelled',
+    'expired',
+  ]
+
+  it('allows a direct cancel only while the round is still submitting', () => {
+    // SPEC.md § Round lifecycle: `submitting -> cancelled` is the commissioner's
+    // own transition. A `scheduled` or `expired` round can also end up cancelled,
+    // but only as a consequence of ending the season -- never from this button.
+    expect(phases.filter(canCancelRound)).toEqual(['submitting'])
+  })
+
+  it('refuses to end a season while anyone is watching or voting', () => {
+    // There is no coherent standing to publish: the round can be neither
+    // cancelled nor finalised.
+    expect(canEndSeasonEarly('watching')).toBe('rejected')
+    expect(canEndSeasonEarly('voting')).toBe('rejected')
+  })
+
+  it('allows ending a season while the round has nothing to protect', () => {
+    expect(canEndSeasonEarly('scheduled')).toBe('allowed')
+    expect(canEndSeasonEarly('submitting')).toBe('allowed')
+    expect(canEndSeasonEarly('expired')).toBe('allowed')
+  })
+
+  it('finalises an awaiting round first, because it has a real result', () => {
+    expect(canEndSeasonEarly('awaiting_finalisation')).toBe('finalise_first')
+  })
+
+  it('has an answer for every phase', () => {
+    for (const phase of phases) {
+      expect(['allowed', 'finalise_first', 'rejected']).toContain(canEndSeasonEarly(phase))
+    }
+  })
+
+  it('accepts a deadline pushed later and refuses one pulled earlier', () => {
+    // SPEC.md: "The API rejects it rather than appearing to accept it." The
+    // derivation would silently ignore an earlier value, which looks to the
+    // commissioner like it worked.
+    const stored = times.votingClosesAt
+    expect(canExtendDeadline(stored, at('2027-02-03T01:00:00Z'))).toBe(true)
+    expect(canExtendDeadline(stored, at('2027-02-01T01:00:00Z'))).toBe(false)
+  })
+
+  it('refuses a deadline that does not move', () => {
+    expect(canExtendDeadline(times.votingClosesAt, new Date(times.votingClosesAt))).toBe(false)
+  })
+})
