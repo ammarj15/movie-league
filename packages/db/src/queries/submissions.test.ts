@@ -139,9 +139,9 @@ describe('the film cache', () => {
   it('refuses a collection id with no name, and a name with no id', async () => {
     // The overlap warning names the collection, so a row that carries one without
     // the other would produce a warning with nothing to say.
-    expect(
-      await rejectionMessage(cacheFilm(harness.db, { ...heat, collectionId: 230 })),
-    ).toContain('films_collection_id_matches_name')
+    expect(await rejectionMessage(cacheFilm(harness.db, { ...heat, collectionId: 230 }))).toContain(
+      'films_collection_id_matches_name',
+    )
     expect(
       await rejectionMessage(
         cacheFilm(harness.db, { ...heat, collectionName: 'The Godfather Collection' }),
@@ -175,7 +175,10 @@ describe('putting a submission', () => {
     expect(changed.createdAt.toISOString()).toBe('2027-01-05T12:00:00.000Z')
     expect(changed.updatedAt.toISOString()).toBe('2027-01-06T12:00:00.000Z')
 
-    const rows = await harness.db.select().from(submissions).where(eq(submissions.roundId, roundOne.id))
+    const rows = await harness.db
+      .select()
+      .from(submissions)
+      .where(eq(submissions.roundId, roundOne.id))
     expect(rows).toHaveLength(1)
   })
 
@@ -268,11 +271,9 @@ describe('when each submission arrived', () => {
     await submit(id(1), heat, new Date('2027-01-05T12:00:00Z'))
     await submit(id(3), ronin, new Date('2027-01-06T09:00:00Z'))
 
-    expect((await getSubmissionTimes(harness.db, roundOne.id)).map((d) => d.toISOString())).toEqual([
-      '2027-01-05T12:00:00.000Z',
-      '2027-01-05T18:00:00.000Z',
-      '2027-01-06T09:00:00.000Z',
-    ])
+    expect((await getSubmissionTimes(harness.db, roundOne.id)).map((d) => d.toISOString())).toEqual(
+      ['2027-01-05T12:00:00.000Z', '2027-01-05T18:00:00.000Z', '2027-01-06T09:00:00.000Z'],
+    )
   })
 
   it('does not move when a member changes their pick', async () => {
@@ -281,9 +282,9 @@ describe('when each submission arrived', () => {
     await submit(id(1), heat, new Date('2027-01-05T12:00:00Z'))
     await submit(id(1), ronin, new Date('2027-01-07T12:00:00Z'))
 
-    expect((await getSubmissionTimes(harness.db, roundOne.id)).map((d) => d.toISOString())).toEqual([
-      '2027-01-05T12:00:00.000Z',
-    ])
+    expect((await getSubmissionTimes(harness.db, roundOne.id)).map((d) => d.toISOString())).toEqual(
+      ['2027-01-05T12:00:00.000Z'],
+    )
   })
 })
 
@@ -348,10 +349,7 @@ describe('what the league has already played', () => {
 
   it('includes a film played in an earlier season', async () => {
     await playIn(roundOne, heat, id(1))
-    await harness.db
-      .update(rounds)
-      .set({ status: 'finalised' })
-      .where(eq(rounds.id, roundOne.id))
+    await harness.db.update(rounds).set({ status: 'finalised' }).where(eq(rounds.id, roundOne.id))
     await harness.db
       .update(seasons)
       .set({ status: 'complete', endedAt: new Date('2027-03-01T00:00:00Z') })
@@ -373,7 +371,11 @@ describe('what the league has already played', () => {
     // season length. Holding its picks against the league would punish members for
     // a round the commissioner threw away.
     await playIn(roundOne, heat, id(1))
-    const { replacement } = await cancelRound(harness.db, roundOne.id, new Date('2027-01-06T00:00:00Z'))
+    const { replacement } = await cancelRound(
+      harness.db,
+      roundOne.id,
+      new Date('2027-01-06T00:00:00Z'),
+    )
 
     expect(await listPlayedTmdbIds(harness.db, leagueId, replacement.id)).toEqual([])
   })

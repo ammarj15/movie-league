@@ -25,7 +25,8 @@ import {
   roundIndexPerSeasonConstraint,
   roundReplacedOnceConstraint,
 } from '../errors'
-import { leagues, rounds, seasons, type RoundRow, type SeasonRow } from '../schema'
+import { leagues, rounds, seasons, submissions, type RoundRow, type SeasonRow } from '../schema'
+import { countActiveMembers } from './roster'
 
 export class RoundError extends Error {
   override readonly name = 'RoundError'
@@ -34,17 +35,21 @@ export class RoundError extends Error {
 /**
  * When each submission in a round arrived, ascending.
  *
- * **Always empty until M5.** `submissions` does not exist yet, so there is nothing to
- * ask -- the same shape M3 used for `isSeasonInProgress`, and for the same reason: one
- * function body for the next milestone to replace, with every caller already the shape
- * it needs once the answer becomes real.
+ * **Timestamps, not a count.** The auto-extension needs to know when the THIRD film
+ * landed and the early close when the LAST one did, so a count would answer neither.
+ * One row per member -- the unique on `(round_id, user_id)` says so -- which is what
+ * lets the phase function read the Nth entry as "the moment member N picked".
  *
- * The consequence is honest rather than hidden: with no way to submit a film, every
- * round that opens really will sit in `submitting` until the backstop expires it. The
- * phase derivation is being told the truth, not a convenient lie.
+ * This was a seam returning `[]` through M4, because `submissions` did not exist.
  */
-export function getSubmissionTimes(_db: Db, _roundId: string): Promise<Date[]> {
-  return Promise.resolve([])
+export async function getSubmissionTimes(db: Db, roundId: string): Promise<Date[]> {
+  const rows = await db
+    .select({ createdAt: submissions.createdAt })
+    .from(submissions)
+    .where(eq(submissions.roundId, roundId))
+    .orderBy(asc(submissions.createdAt))
+
+  return rows.map((row) => row.createdAt)
 }
 
 export interface CurrentRound {
@@ -64,10 +69,16 @@ export interface CurrentRound {
   readonly suggestedPrompt: string | null
 }
 
-const stateOf = (round: RoundRow, timeZone: string, submittedAt: readonly Date[]): RoundState => ({
+const stateOf = (
+  round: RoundRow,
+  timeZone: string,
+  submittedAt: readonly Date[],
+  activeMembers: number,
+): RoundState => ({
   status: round.status,
   prompt: round.prompt,
   timeZone,
+  activeMembers,
   times: {
     opensAt: round.opensAt,
     submissionClosesAt: round.submissionClosesAt,
@@ -108,8 +119,12 @@ export async function resolveCurrentRound(
   const round = await latestLiveRound(db, season.id)
   if (!round) return null
 
+  // The roster size is an input to the phase now, because `submitting` ends the moment
+  // every active member has submitted -- SPEC.md § "A phase ends when its work is
+  // done". It is a row the database already holds, so the derivation stays pure.
+  const activeMembers = await countActiveMembers(db, leagueId)
   const submittedAt = await getSubmissionTimes(db, round.id)
-  const state = stateOf(round, timeZone, submittedAt)
+  const state = stateOf(round, timeZone, submittedAt, activeMembers)
   const phase = roundPhase(state, now)
 
   if (phase !== 'expired') {
@@ -127,7 +142,7 @@ export async function resolveCurrentRound(
   // written now. It carries no prompt -- SPEC.md: "The replacement round needs its own
   // prompt" -- which means it derives as `scheduled` and cannot itself expire.
   const replacement = await materialiseReplacement(db, season.id, round, timeZone, now)
-  const replacementState = stateOf(replacement, timeZone, [])
+  const replacementState = stateOf(replacement, timeZone, [], activeMembers)
 
   return {
     season,

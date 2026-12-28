@@ -20,7 +20,15 @@ afterEach(async () => {
   await harness.close()
 })
 
-const tables = ['profiles', 'leagues', 'league_members', 'seasons', 'rounds'] as const
+const tables = [
+  'profiles',
+  'leagues',
+  'league_members',
+  'seasons',
+  'rounds',
+  'films',
+  'submissions',
+] as const
 
 const seedProfile = async (id: string, displayName: string) => {
   await harness.db.insert(profiles).values({ id, displayName })

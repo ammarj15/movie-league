@@ -256,12 +256,100 @@ export const rounds = pgTable(
   // here would reject a state SPEC.md requires to be reachable.
 ).enableRLS()
 
+/**
+ * The server-side TMDB cache. SPEC.md § Data model: "never fetched from the browser".
+ *
+ * `tmdb_id` is the primary key rather than a surrogate, because TMDB's id is the
+ * identity of a film everywhere else in this schema -- a submission names one, the
+ * duplicate rules compare them, and a second id would only create a way for the two to
+ * disagree. Every column but the ids is TMDB's data, refreshed whenever a film is
+ * picked again.
+ */
+export const films = pgTable(
+  'films',
+  {
+    tmdbId: integer('tmdb_id').primaryKey(),
+    title: text('title').notNull(),
+    /** Null for a film TMDB has no release date for, which happens on the unreleased. */
+    releaseYear: integer('release_year'),
+    runtime: integer('runtime'),
+    overview: text('overview').notNull().default(''),
+    posterPath: text('poster_path'),
+    backdropPath: text('backdrop_path'),
+    /** Null when TMDB credits nobody, which is common on older and smaller films. */
+    director: text('director'),
+    /** Top-billed: TMDB's first cast entry. */
+    leadActor: text('lead_actor'),
+    collectionId: integer('collection_id'),
+    collectionName: text('collection_name'),
+    /** A YouTube key, not a URL. Null when TMDB has no trailer. */
+    trailerKey: text('trailer_key'),
+    cachedAt: timestamp('cached_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    // The overlap warning NAMES the collection -- SPEC.md § Edge cases: "Click-through
+    // warning naming the overlap" -- so a row carrying an id without a name would
+    // produce a warning with nothing to say. The same discipline as league_members'
+    // departed_at and seasons' ended_at: two columns that are one fact stay honest
+    // about each other in the database, so no caller has to defend against the third
+    // state.
+    check(
+      'films_collection_id_matches_name',
+      sql`(${table.collectionId} IS NULL) = (${table.collectionName} IS NULL)`,
+    ),
+  ],
+).enableRLS()
+
+/**
+ * One member's film for one round.
+ *
+ * Both uniques are rules from SPEC.md, expressed where they cannot be forgotten: one
+ * film each, and no two members on the same film in a round. The second is the
+ * "Two people pick the same film" edge case -- the API refuses it with a sentence, and
+ * this makes it impossible when two members press submit in the same instant.
+ *
+ * `created_at` is load-bearing, not bookkeeping. The phase function orders by it: the
+ * auto-extension keys on when the THIRD film arrived, and the early close on when the
+ * LAST one did. Changing a pick therefore updates `updated_at` and leaves `created_at`
+ * alone -- a member swapping films is not a new arrival, and treating it as one would
+ * push the round's close out every time somebody changed their mind.
+ */
+export const submissions = pgTable(
+  'submissions',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    roundId: uuid('round_id')
+      .notNull()
+      .references(() => rounds.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => profiles.id),
+    tmdbId: integer('tmdb_id')
+      .notNull()
+      .references(() => films.tmdbId),
+    createdAt: createdAt(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    unique('submissions_one_per_member_per_round').on(table.roundId, table.userId),
+    unique('submissions_one_film_per_round').on(table.roundId, table.tmdbId),
+    // "When did each film in this round arrive" is asked on every page load of a live
+    // round, because the phase is derived from exactly that.
+    index('submissions_round_created_idx').on(table.roundId, table.createdAt),
+    // "Has this league played this film before" walks every submission of every round
+    // of every season, through `rounds`.
+    index('submissions_tmdb_id_idx').on(table.tmdbId),
+  ],
+).enableRLS()
+
 export const schema = {
   profiles,
   leagues,
   leagueMembers,
   seasons,
   rounds,
+  films,
+  submissions,
   memberRole,
   memberStatus,
   seasonStatus,
@@ -273,6 +361,8 @@ export type LeagueRow = typeof leagues.$inferSelect
 export type LeagueMemberRow = typeof leagueMembers.$inferSelect
 export type SeasonRow = typeof seasons.$inferSelect
 export type RoundRow = typeof rounds.$inferSelect
+export type FilmRow = typeof films.$inferSelect
+export type SubmissionRow = typeof submissions.$inferSelect
 export type MemberRole = (typeof memberRole.enumValues)[number]
 export type MemberStatus = (typeof memberStatus.enumValues)[number]
 export type SeasonStatus = (typeof seasonStatus.enumValues)[number]

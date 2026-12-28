@@ -44,7 +44,12 @@ const at = (iso: string) => new Date(iso)
 /** The three films the early-close tests put in a round. Only the ids matter here. */
 const catalogue = [
   { tmdbId: 949, title: 'Heat', director: 'Michael Mann', leadActor: 'Al Pacino' },
-  { tmdbId: 238, title: 'The Godfather', director: 'Francis Ford Coppola', leadActor: 'Marlon Brando' },
+  {
+    tmdbId: 238,
+    title: 'The Godfather',
+    director: 'Francis Ford Coppola',
+    leadActor: 'Marlon Brando',
+  },
   { tmdbId: 7968, title: 'Ronin', director: 'John Frankenheimer', leadActor: 'Robert De Niro' },
 ]
 
@@ -148,9 +153,9 @@ describe('resolveCurrentRound', () => {
     // of three that keeps up starts watching on the first evening. No tick has run.
     await pick(id(1), 949, '2027-01-05T12:00:00Z')
     await pick(id(2), 238, '2027-01-05T13:00:00Z')
-    expect((await resolveCurrentRound(harness.db, leagueId, at('2027-01-05T13:30:00Z')))?.phase).toBe(
-      'submitting',
-    )
+    expect(
+      (await resolveCurrentRound(harness.db, leagueId, at('2027-01-05T13:30:00Z')))?.phase,
+    ).toBe('submitting')
 
     await pick(id(3), 7968, '2027-01-05T14:00:00Z')
     const current = await resolveCurrentRound(harness.db, leagueId, at('2027-01-05T14:00:00Z'))
@@ -172,14 +177,14 @@ describe('resolveCurrentRound', () => {
     await pick(id(1), 949, '2027-01-05T12:00:00Z')
     await pick(id(2), 238, '2027-01-05T13:00:00Z')
     await pick(id(3), 7968, '2027-01-05T14:00:00Z')
-    expect((await resolveCurrentRound(harness.db, leagueId, at('2027-01-05T14:00:00Z')))?.phase).toBe(
-      'submitting',
-    )
+    expect(
+      (await resolveCurrentRound(harness.db, leagueId, at('2027-01-05T14:00:00Z')))?.phase,
+    ).toBe('submitting')
 
     await kickMember(harness.db, { leagueId, userId: id(4) })
-    expect((await resolveCurrentRound(harness.db, leagueId, at('2027-01-05T15:00:00Z')))?.phase).toBe(
-      'watching',
-    )
+    expect(
+      (await resolveCurrentRound(harness.db, leagueId, at('2027-01-05T15:00:00Z')))?.phase,
+    ).toBe('watching')
   })
 
   it('reports the effective deadlines, not merely the stored ones', async () => {

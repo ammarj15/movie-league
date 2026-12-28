@@ -17,6 +17,22 @@ export class RosterError extends Error {
   override readonly name = 'RosterError'
 }
 
+/**
+ * How many members a league is actually running with.
+ *
+ * Active only: a departed member keeps their row so past standings stay attributable,
+ * but they do not count toward capacity, toward the three needed to start a season, or
+ * toward "everybody has submitted".
+ */
+export async function countActiveMembers(db: Db, leagueId: string): Promise<number> {
+  const [tally] = await db
+    .select({ activeMembers: count() })
+    .from(leagueMembers)
+    .where(and(eq(leagueMembers.leagueId, leagueId), eq(leagueMembers.status, 'active')))
+
+  return tally?.activeMembers ?? 0
+}
+
 export interface JoinTarget {
   readonly league: LeagueRow
   readonly activeMembers: number
@@ -45,11 +61,6 @@ export async function getJoinTarget(
     .limit(1)
   if (!league) return null
 
-  const [tally] = await db
-    .select({ activeMembers: count() })
-    .from(leagueMembers)
-    .where(and(eq(leagueMembers.leagueId, league.id), eq(leagueMembers.status, 'active')))
-
   const [mine] = await db
     .select({ userId: leagueMembers.userId })
     .from(leagueMembers)
@@ -64,7 +75,7 @@ export async function getJoinTarget(
 
   return {
     league,
-    activeMembers: tally?.activeMembers ?? 0,
+    activeMembers: await countActiveMembers(db, league.id),
     alreadyActiveMember: mine !== undefined,
   }
 }
