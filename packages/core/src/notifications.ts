@@ -212,7 +212,12 @@ export function dueNotifications(
     // `RoundSchedule.autoSubmissionCloses`. League-wide visibility is the only check on
     // that power, and the derived extension index never moves for a manual extension,
     // so without this kind the commissioner's own extensions would be silent.
-    if (phase !== 'finalised' && phase !== 'cancelled') {
+    //
+    // Only while a deadline is live. A `scheduled` round has all five timestamps
+    // rebased the moment its prompt is written, so a deadline on one is a placeholder
+    // rather than a decision; a terminal round's deadlines are over. Announcing either
+    // would be announcing a date nobody is waiting for.
+    if (phase === 'submitting' || phase === 'watching' || phase === 'voting') {
       for (const [name, stored, auto] of [
         ['submissionCloses', times.submissionClosesAt, schedule.autoSubmissionCloses],
         ['votingOpens', times.votingOpensAt, schedule.autoVotingOpens],

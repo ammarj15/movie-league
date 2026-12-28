@@ -339,6 +339,28 @@ describe('dueNotifications', () => {
     })
 
     /**
+     * A `scheduled` round has all five timestamps rebased the moment its prompt is
+     * written, so a deadline on one is a placeholder rather than a decision. The
+     * commissioner is being nagged for a prompt; they are not owed a bulletin about a
+     * date that is about to be thrown away.
+     */
+    it('says nothing about a round that has not opened yet', () => {
+      const due = dueNotifications(
+        league({
+          current: current({
+            state: state({
+              prompt: null,
+              times: { ...times, submissionClosesAt: at('2027-01-12T01:00:00Z') },
+            }),
+          }),
+        }),
+        at('2027-01-05T13:00:00Z'),
+      )
+
+      expect(kindsOf(due)).toEqual(['prompt_needed'])
+    })
+
+    /**
      * The floors `planRound` writes sit BELOW the cascade by construction, and the
      * automatic extension persists exactly what it derived. Neither is a human, and
      * neither may produce this email -- which would otherwise fire on every round in

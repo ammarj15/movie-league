@@ -913,7 +913,17 @@ notifications       id, user_id, kind,
                     occurrence (text, default ''), sent_at
                     UNIQUE (user_id, kind, subject_type, subject_id, occurrence)
                     -- Polymorphic subject because season_ended is season-level and has
-                    -- no round to key on.
+                    -- no round to key on. `subject_id` therefore carries NO foreign
+                    -- key: two nullable columns and a CHECK would buy referential
+                    -- integrity for rows nothing ever joins.
+                    -- `kind` is an ENUM over the eleven values in § Notifications,
+                    -- generated from the list in packages/core. A typo in a free-text
+                    -- kind produces a dedup key that collides with nothing, and mails
+                    -- the league every tick forever.
+                    -- `occurrence` is NOT NULL with an empty default rather than
+                    -- nullable: two NULLs do not collide in Postgres, so a nullable
+                    -- column would make the unique key useless for the nine once-only
+                    -- kinds.
                     -- `occurrence` exists because several kinds legitimately REPEAT for
                     -- the same subject and would otherwise be sendable only once ever.
                     -- Each repeating kind derives it from the thing that changed:
@@ -1082,19 +1092,42 @@ double-send. Kinds that legitimately repeat vary `occurrence` so each repeat is 
 row: a round extending again, the daily nudge for a missing prompt, and — easy to miss — the
 48-hour warnings, which must fire again against each *new* deadline once a round is extended.
 
-| Trigger | Sent to |
-|---|---|
-| Round opened for submissions | everyone |
-| Submission deadline in 48h | only those who haven't submitted |
-| Round at risk / deadline extended | everyone |
-| Lineup revealed, watching begins | everyone |
-| Voting opens | everyone |
-| Voting deadline in 48h | only those who haven't voted |
-| Results published | everyone |
-| Round cancelled or expired | everyone |
-| Commissioner extended a live deadline | everyone — this is the only visibility check on that power (see DECISIONS.md) |
-| Next round needs a prompt | commissioner only, daily until set |
-| Season ended, final standings | everyone |
+| Trigger | `kind` | Sent to | Due while |
+|---|---|---|---|
+| Round opened for submissions | `round_opened` | everyone | phase `submitting` |
+| Submission deadline in 48h | `submission_48h` | only those who haven't submitted | phase `submitting`, inside the window |
+| Round at risk / deadline extended | `round_extended` | everyone | phase `submitting`, derived extension index ≥ 1 |
+| Lineup revealed, watching begins | `lineup_revealed` | everyone | phase `watching` |
+| Voting opens | `voting_opened` | everyone | phase `voting` |
+| Voting deadline in 48h | `voting_48h` | only those who haven't voted | phase `voting`, inside the window |
+| Results published | `results_published` | everyone | the season's latest **finalised** round |
+| Round cancelled or expired | `round_cancelled` | everyone | the round the current one **replaces** |
+| Commissioner extended a live deadline | `deadline_extended` | everyone — this is the only visibility check on that power (see DECISIONS.md) | a stored deadline sits strictly above its automatic value |
+| Next round needs a prompt | `prompt_needed` | commissioner only, daily until set | phase `scheduled` with a null prompt |
+| Season ended, final standings | `season_ended` | everyone | the league's latest **ended** season |
+
+**Three of those windows are deliberately not phases**, and the reason is the same in each
+case — the thing they announce leaves no phase behind to catch it in.
+
+- **`results_published` keys on the finalised round.** Finalisation is lazy, so the
+  overwhelmingly common case is that a *page load* finalises a round and no tick ever
+  witnesses it. A kind that fired on "the tick finalised something" would never fire at all
+  for a league that is keeping up.
+- **`round_cancelled` keys on `rounds.replaces_round_id`.** Expiry is pure clock and stores
+  nothing, so the replacement materialised against the round is the only durable record that
+  it ended. It covers a commissioner's cancel too, since that writes its replacement in the
+  same transaction.
+- **`deadline_extended` keys on a comparison, not a record.** Nothing may persist into
+  `voting_opens_at` or `voting_closes_at` except a commissioner (see § Data model), and the
+  tick persists into `submission_closes_at` only the value the automatic rule already
+  derived. A stored deadline strictly *above* its automatic value therefore has exactly one
+  possible author.
+
+**A phase shorter than the tick interval takes its email with it.** The eight phase-window
+kinds are due *while the league is in that phase*; a round whose entire `voting` phase opens
+and closes inside one five-minute gap sends no "voting opens" mail. That is the price of
+deriving mail from state rather than keeping a transition log, it is bounded at five minutes,
+and the three kinds that must never be lost are exactly the three above. See DECISIONS.md.
 
 ---
 
