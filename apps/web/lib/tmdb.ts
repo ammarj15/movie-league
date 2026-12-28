@@ -251,6 +251,11 @@ export async function getFilmDetail(tmdbId: number): Promise<FilmInput | null> {
  *
  * Null means TMDB has nothing for this film in this region, which is different from
  * TMDB being down: that raises, like every other call here.
+ *
+ * "Not cached" means not cached by **us**, in a column we would have to invalidate.
+ * The request still goes through `get`, so Next holds an identical one for an hour --
+ * which is the right order of magnitude for data that moves weekly, and is what keeps
+ * five members opening the same card off five round trips.
  */
 export async function getWatchProviders(
   tmdbId: number,

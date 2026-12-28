@@ -7,9 +7,14 @@ import { useState } from 'react'
 import { reactionMaxLength } from '@movie-league/core'
 import { ApiError, send } from '@/lib/client/api'
 
-/** TMDB's image CDN. Public, and useless without a film path -- no key is involved. */
-const posterUrl = (path: string | null, width: 'w154' | 'w342'): string | null =>
-  path === null ? null : `https://image.tmdb.org/t/p/${width}${path}`
+/**
+ * TMDB's image CDN. Public, and useless without a film path -- no key is involved.
+ *
+ * w154 because the card renders the poster at 92px wide: w342 is the next size up and
+ * four of them is most of a megabyte on a phone, for pixels nobody can see.
+ */
+const posterUrl = (path: string | null): string | null =>
+  path === null ? null : `https://image.tmdb.org/t/p/w154${path}`
 
 export interface LineupFilmView {
   submissionId: string
@@ -407,7 +412,7 @@ function WhereToWatch({ providers }: { providers: Providers | 'none' }) {
 }
 
 function Poster({ path, title }: { path: string | null; title: string }) {
-  const url = posterUrl(path, 'w154')
+  const url = posterUrl(path)
   if (!url) {
     return <span aria-hidden className="bg-ink/10 h-[138px] w-[92px] shrink-0 rounded" />
   }
