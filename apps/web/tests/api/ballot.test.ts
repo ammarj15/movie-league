@@ -471,9 +471,13 @@ describe('voting ends when its work is done', () => {
 
     const { body } = await castBallotAs(alan, inOrder(adasFilm, gracesFilm))
 
-    // The response is the round as it NOW derives, not the one that was voted in.
-    expect((body as { round: RoundView }).round.phase).toBe('awaiting_finalisation')
-    expect((await roundFor(grace)).round.phase).toBe('awaiting_finalisation')
+    // The response is the round as it NOW derives, not the one that was voted in --
+    // and since M8 that is `finalised`, not `awaiting_finalisation`. The re-read at
+    // the end of the ballot route is a read of a closed round, which is a read that
+    // finalises: SPEC.md § Results, "Voting closes. The round finalises." Through M7
+    // this asserted the intermediate phase, which was the whole truth at the time.
+    expect((body as { round: RoundView }).round.phase).toBe('finalised')
+    expect((await roundFor(grace)).round.phase).toBe('finalised')
   })
 
   it('does not wait for the member who never submitted', async () => {
@@ -484,7 +488,7 @@ describe('voting ends when its work is done', () => {
     await castBallotAs(alan, inOrder(adasFilm, gracesFilm))
 
     const { round } = await roundFor(linus)
-    expect(round.phase).toBe('awaiting_finalisation')
+    expect(round.phase).toBe('finalised')
     expect(round.ballot).toMatchObject({ votersIn: 3, eligibleVoters: 3 })
   })
 

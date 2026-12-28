@@ -9,6 +9,7 @@
 
 import {
   effectiveDeadlines,
+  isDueForFinalisation,
   latest,
   lineupIsVisible,
   roundPhase,
@@ -18,6 +19,7 @@ import {
 import {
   countActiveMembers,
   countBallotedVoters,
+  finaliseRound,
   getLeagueForMember,
   getMySubmission,
   getRoundWithLeague,
@@ -243,6 +245,12 @@ export async function readRoundForMember(
   roundId: string,
   userId: string,
   instant: Date,
+  /**
+   * Internal. One retry after a finalisation, which has changed the round's status
+   * under the derivation. A second is impossible: `isDueForFinalisation` is false for
+   * `finalised`, and the write and the re-read are the same request.
+   */
+  attempt = 0,
 ): Promise<Omit<RoundContext, 'userId'> | null> {
   if (!isUuid(roundId)) return null
 
@@ -273,6 +281,17 @@ export async function readRoundForMember(
   // deriving it a second time for `buildLineup` would be two answers to one question
   // with a deadline potentially in between them.
   const phase = roundPhase(state, instant)
+
+  // SPEC.md § "Finalisation is lazy and idempotent": the scheduler tick or the first
+  // request that needs results, whichever comes first. A request for the round whose
+  // voting has closed is that request -- this is the page somebody opens to see who
+  // won. `finaliseRound` re-derives the phase behind its own row lock, so a round that
+  // stopped being due between these two lines is simply left alone, and the read below
+  // sees whatever is actually true.
+  if (isDueForFinalisation(phase) && attempt === 0) {
+    await finaliseRound(db, found.round.id, instant)
+    return readRoundForMember(roundId, userId, instant, 1)
+  }
 
   // Read once: it is the caller's own pick, and whether they have one is also what
   // makes them an eligible voter.

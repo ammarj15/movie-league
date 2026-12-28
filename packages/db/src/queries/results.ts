@@ -373,6 +373,43 @@ export const toFinalisedRound = (round: FinalisedRoundResults): FinalisedRound =
 })
 
 /**
+ * Everything `roundBreakdown` needs to itemise a finalised round's arithmetic.
+ *
+ * **Server-side only, and never serialised as it stands.** `submissions.user_id` is
+ * here, which SPEC.md § Visibility rule 2 makes a security property -- the caller is
+ * `buildResults` in `apps/web`, which refuses to build anything for a round that has
+ * not finalised. Rule 4 is explicit that after finalisation "every member can
+ * reconstruct every other member's full ranking", and that this is the substance of
+ * results night rather than a leak; what matters is that nothing here can be reached
+ * while voting is open.
+ *
+ * Null for a round that holds no submissions, which `scoreRound` would refuse anyway.
+ */
+export async function readScoringInput(db: Db, roundId: string): Promise<RoundScoringInput | null> {
+  const found = await roundWithZone(db, roundId, false)
+  if (!found) return null
+
+  const picks = await db
+    .select({ id: submissions.id, userId: submissions.userId })
+    .from(submissions)
+    .where(eq(submissions.roundId, roundId))
+    .orderBy(asc(submissions.createdAt))
+  if (picks.length === 0) return null
+
+  return {
+    members: await listActiveMemberIds(db, found.leagueId),
+    submissions: picks,
+    ballots: await readBallots(db, roundId),
+  }
+}
+
+export interface RoundScoringInput {
+  readonly members: readonly string[]
+  readonly submissions: readonly { readonly id: string; readonly userId: string }[]
+  readonly ballots: readonly { readonly voterId: string; readonly ranking: readonly string[] }[]
+}
+
+/**
  * Every ballot in the round, each one best first.
  *
  * `scoreRound` takes array order as the rank, which is exact here because the rows are

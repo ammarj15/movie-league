@@ -81,8 +81,10 @@ export {
   finaliseRound,
   listFinalisedRounds,
   listRoundResults,
+  readScoringInput,
   toFinalisedRound,
   type FinalisedRoundResults,
+  type RoundScoringInput,
   type Finalisation,
   type FinaliseOutcome,
 } from './queries/results'
