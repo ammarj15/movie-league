@@ -85,14 +85,21 @@ a conservation check (points awarded must equal points received).
 3. Marking a film watched requires a one-line reaction. The text is mandatory — a blank or
    whitespace-only reaction is rejected, and leaving it blank simply means no watch is
    recorded, i.e. you haven't seen it.
-   Placeholder: *"One line is plenty — even just 'watched'. If you haven't seen it, leave this blank."*
+   This sentence is required beside the field, word for word: *"One line is plenty — even
+   just 'watched'. If you haven't seen it, leave this blank."* It is **not** the input's
+   placeholder, which is where M6 first put it: at 375px a placeholder truncates, and the
+   half that disappears is the half explaining how to say you have not seen the film. It is
+   a hint under the field, which wraps; the placeholder is the short *"watched"*.
 4. Reactions are private until results publish, and editable until voting closes. Those are
    two different instants: a round sits in `awaiting finalisation` between them, so the
    lineup there shows the films and still hides the people.
 5. A member cannot mark **their own** film watched. Added in M6; see § Data model.
 6. The reaction text is normalised before storage — trimmed, with whitespace runs collapsed
    to a single space, so the newlines a field lets through cannot make a "one-line" reaction
-   two lines — and capped at `config.reactionMaxLength`.
+   two lines — and capped at `config.reactionMaxLength`, counted in **code points**, so an
+   emoji is the one character the member typed. The field deliberately carries no HTML
+   `maxlength`: that counts UTF-16 units and would stop them at half as many emoji as the
+   server accepts.
 
 ### Vote
 1. Voting opens. Member drags their watched films into rank order.
@@ -1048,7 +1055,8 @@ row: a round extending again, the daily nudge for a missing prompt, and — easy
 | Someone joins the last seat twice over | The second is rejected. Capacity is a database trigger that locks the league row, so two simultaneous redemptions cannot both succeed. |
 | Someone tries to join a full league | Rejected with a clear message. |
 | Someone tries to join mid-season | Rejected; roster locked at round 1. |
-| TMDB is down | Search returns a clear error; cached film data continues to serve. |
+| TMDB is down | Search returns a clear error; cached film data continues to serve — including a **refresh** of an already-cached film, which falls back to the cached row rather than refusing the pick. Only a cache miss becomes a 503. |
+| A cached film's data has moved on | A film cached longer ago than `config.filmCacheDays` is refetched by the next member to pick it. Without this a film is fetched once and never again. |
 | Clock skew / scheduler outage | Phase is derived from timestamps, so display stays correct; only email is delayed. |
 
 ---

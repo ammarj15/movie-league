@@ -1,4 +1,4 @@
-import { canRecordWatch, validateReaction } from '@movie-league/core'
+import { canRecordWatch, validateReaction, type RoundPhase } from '@movie-league/core'
 import { putWatch } from '@movie-league/db'
 import { getDb } from '@/lib/db'
 import {
@@ -16,6 +16,34 @@ import { filmInLineup } from '@/lib/api/watching'
 
 interface Context {
   params: Promise<{ id: string; sid: string }>
+}
+
+/**
+ * Why a round will not take a reaction, for each phase that will not.
+ *
+ * Every phase is named. An `else` here told somebody looking at a cancelled round that
+ * "voting has closed", which is true of no cancelled round -- none of them ever
+ * reached voting. A round that never got there has a different thing to say than one
+ * that has been and gone.
+ */
+const notWatchable = (phase: RoundPhase): string => {
+  switch (phase) {
+    case 'scheduled':
+    case 'submitting':
+      return 'The lineup for this round is not out yet.'
+    case 'awaiting_finalisation':
+    case 'finalised':
+      return 'Voting has closed, so reactions can no longer be changed.'
+    case 'cancelled':
+      return 'This round was cancelled, so there is nothing to watch.'
+    case 'expired':
+      return 'This round never found three films, so there is nothing to watch.'
+    case 'watching':
+    case 'voting':
+      // Unreachable: `canRecordWatch` is true for both, and this is only called when
+      // it is false. Named anyway, so adding a phase fails the typecheck here.
+      return 'This round is taking reactions.'
+  }
 }
 
 /**
@@ -41,17 +69,15 @@ export async function PUT(request: Request, context: Context): Promise<Response>
   const { round, phase, league, userId, viewer, now } = resolved.context
 
   if (!canRecordWatch(phase)) {
-    return conflict(
-      'round_not_watchable',
-      phase === 'submitting' || phase === 'scheduled'
-        ? 'The lineup for this round is not out yet.'
-        : 'Voting has closed, so reactions can no longer be changed.',
-    )
+    return conflict('round_not_watchable', notWatchable(phase))
   }
 
-  // `viewer.lineup` is non-null for every phase `canRecordWatch` admits, and it is
+  // `viewer.lineup` is a real array for every phase `canRecordWatch` admits, and it is
   // the redacted one -- so this check is against the films a member may actually see.
-  const entry = viewer.lineup === null ? null : filmInLineup(viewer.lineup, sid)
+  // `?? []` covers the two states that cannot occur here rather than asserting they
+  // cannot: a round that reached `watching` always has a lineup to find `sid` in, and
+  // if that ever stopped being true the answer should be "no such film", not a throw.
+  const entry = filmInLineup(viewer.lineup ?? [], sid)
 
   // The same answer as a round that does not exist. A member who guesses a submission
   // id from another round learns nothing about whether it is real, which matters more

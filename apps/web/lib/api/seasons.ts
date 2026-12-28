@@ -47,13 +47,20 @@ export interface RoundViewerFacts {
   readonly activeMembers: number
   readonly mySubmission: SubmissionWithFilm | null
   /**
-   * The revealed lineup, or null while there is nothing to reveal.
+   * The revealed lineup, `null` while there is nothing to reveal, and `undefined` when
+   * this projection does not carry one at all.
+   *
+   * The three states are distinct on purpose. `null` is a redaction a client can
+   * render around -- "the lineup is not out yet" -- and `undefined` drops the key from
+   * the response entirely, which is how the league page's round summary says "ask the
+   * round for this". Sending `null` for both would have a client reading
+   * `GET /api/leagues/:id` believe a finalised round's lineup was being withheld.
    *
    * Built by `buildLineup`, which is the only thing that may build it: the phase gates
    * for SPEC.md § Visibility rules 2 and 3 live there, and a second construction of
    * this shape would be a second copy of them.
    */
-  readonly lineup: readonly LineupFilm[] | null
+  readonly lineup: readonly LineupFilm[] | null | undefined
 }
 
 /**
@@ -114,15 +121,19 @@ export const serialiseRound = (
   submissionCount: viewer.submissionCount,
   activeMembers: viewer.activeMembers,
   mySubmission: viewer.mySubmission === null ? null : serialiseMySubmission(viewer.mySubmission),
-  lineup: viewer.lineup,
+  // Spread rather than assigned, so `undefined` omits the key instead of serialising
+  // to the same `null` that means "redacted".
+  ...(viewer.lineup === undefined ? {} : { lineup: viewer.lineup }),
 })
 
 /**
  * The league's current round, for the league page's panel.
  *
- * No lineup: the panel is a summary and links to the round, which is where the films
- * are. Passing null here rather than building one keeps the league page off four
- * queries it would not render.
+ * No lineup at all -- the key is absent rather than null. The panel is a summary and
+ * links to the round, which is where the films are, and not building one keeps the
+ * league page off queries it would not render. `undefined` says "not in this
+ * projection"; `null` would say "withheld", which is a different thing and is what a
+ * finalised round's absent lineup would otherwise look like.
  */
 export const serialiseCurrentRound = (
   current: CurrentRound,
@@ -132,7 +143,7 @@ export const serialiseCurrentRound = (
     submissionCount: current.submissionCount,
     activeMembers: current.activeMembers,
     mySubmission,
-    lineup: null,
+    lineup: undefined,
   })
 
 export const serialiseSeason = (season: SeasonRow) => ({

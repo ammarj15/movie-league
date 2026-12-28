@@ -59,11 +59,20 @@ export function Lineup({
   roundId,
   films,
   canReact,
+  revealed,
 }: {
   roundId: string
   films: readonly LineupFilmView[]
   /** Whether reactions can still be written -- `watching` and `voting`, and no later. */
   canReact: boolean
+  /**
+   * Whether the round has finalised, so the names are out.
+   *
+   * Passed rather than inferred from the first entry's `submittedBy`. The inference
+   * is correct today only because a visible lineup always holds at least three films,
+   * which is a fact about the submission minimum and not about this component.
+   */
+  revealed: boolean
 }) {
   return (
     <section className="flex flex-col gap-4">
@@ -71,9 +80,7 @@ export function Lineup({
         <h2 className="text-base font-medium">The lineup</h2>
         <p className="mt-1 text-sm opacity-70">
           {films.length} {films.length === 1 ? 'film' : 'films'}
-          {films[0]?.submittedBy
-            ? '.'
-            : ' — who picked what stays hidden until the round finishes.'}
+          {revealed ? '.' : ' — who picked what stays hidden until the round finishes.'}
         </p>
       </div>
 
@@ -276,6 +283,11 @@ function WatchControl({
   onChange: (value: string) => void
   onSubmit: (event: React.FormEvent) => void
 }) {
+  // Code points, the same unit `validateReaction` counts in. `[...string].length`
+  // is what makes a two-unit emoji one character on both sides of the request.
+  const written = [...reaction.trim().replace(/\s+/gu, ' ')].length
+  const tooLong = written > reactionMaxLength
+
   if (editing) {
     return (
       <form onSubmit={onSubmit} className="flex flex-col gap-2">
@@ -288,10 +300,17 @@ function WatchControl({
             how to say they have not seen the film. Found by rendering the real page
             at 375px; the same shape of bug as M5's warning below twenty results.
           */}
+          {/*
+            No `maxLength`. HTML counts UTF-16 code units and `validateReaction`
+            counts code points, deliberately -- an emoji is one character to the
+            person typing it. Capping the field at 140 units would stop them at 70
+            emoji while core's own test asserts 140 are fine, so the two would
+            disagree about what a reaction is. The count below is the server's rule,
+            and the button is what refuses.
+          */}
           <input
             value={reaction}
             onChange={(event) => onChange(event.target.value)}
-            maxLength={reactionMaxLength}
             autoFocus
             aria-describedby={`reaction-hint-${entry.submissionId}`}
             placeholder="watched"
@@ -301,11 +320,17 @@ function WatchControl({
             One line is plenty — even just &lsquo;watched&rsquo;. If you haven&rsquo;t seen it,
             leave this blank.
           </span>
+          {tooLong && (
+            <span role="alert" className="text-xs text-red-600 dark:text-red-400">
+              {written - reactionMaxLength} character
+              {written - reactionMaxLength === 1 ? '' : 's'} too long.
+            </span>
+          )}
         </label>
         <div className="flex flex-wrap gap-2">
           <button
             type="submit"
-            disabled={busy || reaction.trim().length === 0}
+            disabled={busy || written === 0 || tooLong}
             className="border-ink/20 min-h-12 flex-1 rounded-lg border px-4 text-base font-medium disabled:opacity-50"
           >
             {busy ? 'Saving…' : 'Mark watched'}

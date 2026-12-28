@@ -1,4 +1,4 @@
-import { canWithdrawSubmission, decideSubmission } from '@movie-league/core'
+import { canWithdrawSubmission, decideSubmission, filmCacheIsStale } from '@movie-league/core'
 import {
   cacheFilm,
   getFilm,
@@ -58,22 +58,44 @@ export async function PUT(request: Request, context: Context): Promise<Response>
   }
 
   // The cache first: a film two members pick in the same round is fetched once, and a
-  // film picked in an earlier season is never fetched again.
+  // film picked last week is served from here.
+  //
+  // A film cached longer ago than `filmCacheDays` is refetched, which is what makes
+  // `cacheFilm`'s upsert reachable at all -- without it a film is fetched once and
+  // never again, and this comment used to claim the opposite. It is also what makes
+  // M6's `top_cast` backfill temporary: a row written before that column existed
+  // carries a single name until the next person picks it.
   let film = await getFilm(getDb(), tmdbId)
-  if (!film) {
+  const stale = film !== null && filmCacheIsStale(film.cachedAt, now, league.timeZone)
+
+  if (!film || stale) {
     let detail
     try {
       detail = await getFilmDetail(tmdbId)
     } catch (error) {
-      // The same status the search route gives for the same failure. A client
-      // branching on it should not have to know which route it called.
+      // SPEC.md § Edge cases: "TMDB is down | Search returns a clear error; cached
+      // film data continues to serve." A refresh that fails therefore falls back to
+      // the row we already have, and only a cache MISS becomes a 503 -- the member
+      // picking a film we hold is not the member who has to care that TMDB is down.
       if (error instanceof TmdbError) {
-        return serviceUnavailable('TMDB is unavailable right now. Try again in a minute.')
+        if (film) {
+          detail = null
+        } else {
+          // The same status the search route gives for the same failure. A client
+          // branching on it should not have to know which route it called.
+          return serviceUnavailable('TMDB is unavailable right now. Try again in a minute.')
+        }
+      } else {
+        throw error
       }
-      throw error
     }
-    if (!detail) return badRequest('TMDB has no film with that id.', 'unknown_film')
-    film = await cacheFilm(getDb(), detail, now)
+
+    if (detail) {
+      film = await cacheFilm(getDb(), detail, now)
+    } else if (!film) {
+      // TMDB answered, and has no such film.
+      return badRequest('TMDB has no film with that id.', 'unknown_film')
+    }
   }
 
   const lineup = await listRoundSubmissions(getDb(), round.id)

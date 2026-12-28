@@ -1163,3 +1163,20 @@ rendered below twenty search results. *Copy that is in the DOM is not copy that 
 screen.* A string that carries an instruction belongs somewhere that wraps — a hint under the
 field — and the placeholder gets the short version. Mobile-first means reading the page at
 375px, not just checking it does not overflow.
+
+### Wrote "a film picked again is re-cached" three times, and never checked
+**What happened:** `cacheFilm` is an upsert, and its docstring said "every submission of a
+film goes through here, and TMDB's data moves". Its only call site reads the cache first and
+calls it **only on a miss**, so a film was fetched once and never again: `cached_at` never
+advanced, the conflict branch was reachable in production only by two members racing on the
+same uncached film, and the ageing rule the docstring anticipated had nothing to read. M6
+then leaned on the same false claim twice more, in the migration and in its test, to argue
+that a one-name `top_cast` backfill was temporary. It was permanent.
+**How it was caught:** the pre-review subagent, by grepping for the call sites of a function
+whose comment described behaviour at a call site it had not read.
+**The rule:** a comment about what *callers* do is a claim about code this file cannot see,
+and nothing typechecks it. The three statements had drifted apart from the one call site over
+two milestones and all still read as true. When a docstring describes a caller's behaviour,
+either name the caller so a grep can check it, or write a test that makes the claim fail out
+loud — the fix here was both: `filmCacheIsStale` in core, and tests that pin the fresh path
+making no TMDB call and the stale path making one.

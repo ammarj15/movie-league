@@ -16,7 +16,9 @@
  * security boundary should be discoverable only by reading the route.
  */
 
+import { filmCacheDays, reactionMaxLength } from './config'
 import { LeagueError } from './league'
+import { addLocalDays } from './time'
 import type { RoundPhase } from './round'
 
 /**
@@ -57,13 +59,6 @@ export const submittersAreVisible = (phase: RoundPhase): boolean => phase === 'f
  */
 export const canRecordWatch = (phase: RoundPhase): boolean =>
   phase === 'watching' || phase === 'voting'
-
-/**
- * A reaction is one line. Long enough for a sentence, short enough that it sits beside
- * a film on results night without pushing the table around -- which is where every
- * reaction in a round is rendered at once.
- */
-export const reactionMaxLength = 140
 
 /**
  * The reaction as it will be stored, or a `LeagueError` saying why not.
@@ -123,3 +118,23 @@ export function orderLineup<T extends LineupEntry>(entries: readonly T[]): T[] {
     (left, right) => left.title.localeCompare(right.title, 'en') || left.tmdbId - right.tmdbId,
   )
 }
+
+/**
+ * Whether a cached film is old enough to be worth asking TMDB about again.
+ *
+ * `cacheFilm` is an upsert and every pick goes through it, but only on a cache MISS --
+ * which, without this, means a film is fetched once and never again. The claim that a
+ * film picked a second time is re-cached was written before anything checked, and M6's
+ * `top_cast` backfill leans on it: a row cached before that column existed carries one
+ * name until something refetches it.
+ *
+ * In league-local calendar days, like every other duration here, and expressed as a
+ * predicate in core rather than a date comparison in a route so it is testable without
+ * a clock.
+ */
+export const filmCacheIsStale = (
+  cachedAt: Date,
+  now: Date,
+  timeZone: string,
+  days: number = filmCacheDays,
+): boolean => addLocalDays(cachedAt, days, timeZone).getTime() <= now.getTime()

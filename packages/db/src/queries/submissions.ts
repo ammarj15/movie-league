@@ -49,9 +49,11 @@ export interface FilmInput {
 /**
  * Write a film into the cache, or refresh the one that is there.
  *
- * An upsert rather than an insert because every submission of a film goes through here,
- * and TMDB's data moves -- a trailer appears, a runtime is corrected. `cached_at` is
- * reset so a later milestone can age the cache out without having to guess.
+ * An upsert rather than an insert because TMDB's data moves -- a trailer appears, a
+ * runtime is corrected, a cast is filled in. The route reaches this a second time for
+ * the same film only once `filmCacheIsStale` says so; before M6 it never did, and the
+ * conflict branch was reachable in production only by two members racing on one
+ * uncached film. `cached_at` is what that staleness rule reads.
  *
  * `now` is a parameter, like every other write in this package. `cached_at` is the
  * column a cache-ageing rule will read, and a `new Date()` here would be the one write
@@ -245,6 +247,24 @@ export async function listPlayedTmdbIds(
         sql`${rounds.id} NOT IN ${replaced}`,
       ),
     )
+    .orderBy(asc(submissions.tmdbId))
+
+  return rows.map((row) => row.tmdbId)
+}
+
+/**
+ * Just the tmdb ids in a round, ascending.
+ *
+ * For callers that need to know whether a film is in a round and nothing else -- the
+ * where-to-watch route is the case. `listRoundSubmissions` would answer too, but it
+ * joins `films` and carries `user_id`, and a route that has no business with either
+ * should not be holding both to ask a yes-or-no question.
+ */
+export async function listRoundTmdbIds(db: Db, roundId: string): Promise<number[]> {
+  const rows = await db
+    .select({ tmdbId: submissions.tmdbId })
+    .from(submissions)
+    .where(eq(submissions.roundId, roundId))
     .orderBy(asc(submissions.tmdbId))
 
   return rows.map((row) => row.tmdbId)

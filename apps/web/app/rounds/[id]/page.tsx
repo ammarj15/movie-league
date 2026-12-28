@@ -4,7 +4,7 @@ import { getSessionUserId } from '@/lib/auth'
 import { now } from '@/lib/clock'
 import { readRoundForMember, serialiseRound } from '@/lib/api/seasons'
 import { TmdbAttribution } from '@/app/tmdb-attribution'
-import { canRecordWatch } from '@movie-league/core'
+import { canRecordWatch, submittersAreVisible } from '@movie-league/core'
 import { Lineup } from './lineup'
 import { SubmissionPanel } from './submission-panel'
 
@@ -66,10 +66,17 @@ export default async function RoundPage({ params }: { params: Promise<{ id: stri
       {/*
         Null means there is no lineup to show yet, not an empty one -- the API's
         redaction, not a decision taken here. A page that rendered "no films" over a
-        hidden lineup would be its own kind of lie.
+        hidden lineup would be its own kind of lie. `!= null` rather than `!== null`
+        because `serialiseRound` also omits the key entirely in the league page's
+        projection, and this page should render nothing in both cases.
       */}
-      {view.lineup !== null && (
-        <Lineup roundId={round.id} films={view.lineup} canReact={canRecordWatch(phase)} />
+      {view.lineup != null && (
+        <Lineup
+          roundId={round.id}
+          films={view.lineup}
+          canReact={canRecordWatch(phase)}
+          revealed={submittersAreVisible(phase)}
+        />
       )}
 
       {/* SPEC.md § Out of scope: round chat is v2, and the round view carries the note. */}

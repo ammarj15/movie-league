@@ -17,6 +17,7 @@ import {
   appendRound,
   cacheFilm,
   createLeague,
+  getFilm,
   joinLeague,
   profiles,
   putSubmission,
@@ -500,13 +501,96 @@ describe('PUT /api/rounds/:id/submission', () => {
 
   it('answers 503, not 409, when TMDB will not serve the detail', async () => {
     // The same status the search route gives for the same failure. A client branching
-    // on it should not have to know which of our routes it happened to call.
+    // on it should not have to know which of our routes it happened to call. This is
+    // a cache MISS: there is no film to fall back to.
     asUser(ada)
     tmdbDown = true
 
     const { status, body } = await submit({ tmdbId: 949 })
     expect(status).toBe(503)
     expect(body).toMatchObject({ error: 'unavailable' })
+  })
+})
+
+describe('the film cache, when the film is already in it', () => {
+  /** Put Heat in the cache at a given instant, with a cast of one. */
+  const cacheHeatAt = async (at: Date) => {
+    await cacheFilm(
+      harness.db,
+      {
+        tmdbId: 949,
+        title: 'Heat',
+        releaseYear: 1995,
+        runtime: 170,
+        overview: 'From before top_cast existed.',
+        posterPath: null,
+        backdropPath: null,
+        director: 'Michael Mann',
+        leadActor: 'Al Pacino',
+        topCast: ['Al Pacino'],
+        collectionId: null,
+        collectionName: null,
+        trailerKey: null,
+      },
+      at,
+    )
+  }
+
+  /** Only the calls that fetch a film's detail, not the searches. */
+  const detailCalls = () => tmdbCalls.filter((call) => /\/movie\/\d+\?/u.test(call.url))
+
+  it('does not ask TMDB again while the cache is fresh', async () => {
+    await cacheHeatAt(new Date(start.getTime() - 86_400_000))
+    asUser(ada)
+
+    expect((await submit({ tmdbId: 949 })).status).toBe(200)
+    expect(detailCalls()).toEqual([])
+  })
+
+  it('refetches a film cached longer ago than the window, and updates it', async () => {
+    // Without this the cache is write-once: a film is fetched on its first pick and
+    // never again, `cached_at` never moves, and a row written before `top_cast`
+    // existed carries its single backfilled name forever. M6's backfill is only
+    // temporary because of this path.
+    await cacheHeatAt(new Date('2026-11-01T15:00:00Z'))
+    asUser(ada)
+
+    const { status } = await submit({ tmdbId: 949 })
+    expect(status).toBe(200)
+    expect(detailCalls()).toHaveLength(1)
+
+    const refreshed = await getFilm(harness.db, 949)
+    expect(refreshed?.topCast).toEqual(['Al Pacino'])
+    expect(refreshed?.trailerKey).toBe('I4Lro0bPgt8')
+    expect(refreshed?.cachedAt.toISOString()).toBe(start.toISOString())
+  })
+
+  it('serves the cached row when the refresh fails, rather than refusing the pick', async () => {
+    // SPEC.md § Edge cases: "TMDB is down | ... cached film data continues to serve."
+    // The member picking a film we already hold is not the member who has to care
+    // that TMDB is down.
+    await cacheHeatAt(new Date('2026-11-01T15:00:00Z'))
+    asUser(ada)
+    tmdbDown = true
+
+    const { status, body } = await submit({ tmdbId: 949 })
+    expect(status).toBe(200)
+    expect(body).toMatchObject({ submission: { tmdbId: 949, film: { title: 'Heat' } } })
+
+    // And the stale row is still the stale row -- a failed refresh writes nothing.
+    const kept = await getFilm(harness.db, 949)
+    expect(kept?.cachedAt.toISOString()).toBe(new Date('2026-11-01T15:00:00Z').toISOString())
+  })
+
+  it('serves the cached row when TMDB has forgotten the film', async () => {
+    // A merged or deleted TMDB record. The league has watched this film; a 404 from
+    // TMDB is not a reason to stop them picking it.
+    await cacheHeatAt(new Date('2026-11-01T15:00:00Z'))
+    asUser(ada)
+    catalogue.delete(949)
+
+    expect((await submit({ tmdbId: 949 })).status).toBe(200)
+    catalogue.set(949, heat)
   })
 
   it('refuses a film TMDB has never heard of', async () => {

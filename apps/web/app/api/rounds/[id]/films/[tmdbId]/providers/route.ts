@@ -1,4 +1,6 @@
 import { lineupIsVisible } from '@movie-league/core'
+import { listRoundTmdbIds } from '@movie-league/db'
+import { getDb } from '@/lib/db'
 import { badRequest, conflict, notFound, ok, serviceUnavailable } from '@/lib/api/respond'
 import { resolveRound } from '@/lib/api/seasons'
 import { getWatchProviders, TmdbError } from '@/lib/tmdb'
@@ -44,15 +46,18 @@ export async function GET(request: Request, context: Context): Promise<Response>
   const resolved = await resolveRound(id)
   if (!resolved.ok) return resolved.response
 
-  const { phase, viewer } = resolved.context
+  const { phase, round } = resolved.context
 
   if (!lineupIsVisible(phase)) {
     return conflict('round_not_watchable', 'The lineup for this round is not out yet.')
   }
 
   const wanted = Number(tmdbId)
+  // One column from one table, rather than the whole lineup with its film join and
+  // its user ids, to answer a yes-or-no question. M1's pool is deliberately `max: 1`,
+  // so a query nobody renders is a query somebody else is waiting behind.
   const inLineup =
-    Number.isInteger(wanted) && (viewer.lineup ?? []).some((entry) => entry.film.tmdbId === wanted)
+    Number.isInteger(wanted) && (await listRoundTmdbIds(getDb(), round.id)).includes(wanted)
   // Not 400: a film that is not in this round is a film this caller has no business
   // asking us about, and the answer is the one every out-of-reach thing gets.
   if (!inLineup) return notFound()

@@ -422,7 +422,7 @@ the typed shape. Screenshots of the lineup and a film card, mobile and desktop.
 **Status: DONE.** Verified against the live Supabase project, driving the real UI with a real
 TMDB key.
 
-- `pnpm verify` green at 756 tests, up from 693 at the end of M5.
+- `pnpm verify` green at 766 tests, up from 693 at the end of M5.
 - `next build` clean, with `/api/rounds/[id]/watches/[sid]` and
   `/api/rounds/[id]/films/[tmdbId]/providers` registered. `pnpm check:bundle` reports
   "checked 17 client files for 8 secrets: none present".
@@ -467,6 +467,43 @@ TMDB key.
 - **The reveal printed the reader's own reaction twice**, once as "You watched this — …"
   and again in the revealed list two lines below. The watch control now disappears once
   the reactions no longer have to be hidden.
+
+**The pre-review subagent found twelve more, and could not find a leak.** It went at the
+visibility property from the API, the ordering, the status codes, the search and providers
+proxies, the RSC payload and the grants, and reported no route by which a submitter or a
+reaction escapes before finalisation. What it did find:
+
+- **The film cache was write-once.** `cacheFilm` is an upsert and three comments said a
+  film picked again is re-cached — but the only call site runs on a cache *miss*, so a
+  film was fetched once and never again. `cached_at` never moved, the upsert branch was
+  reachable in production only by two members racing on one uncached film, and every
+  pre-M6 row would have kept its one-name backfilled cast forever, quietly short of
+  SPEC's "cast". A film older than `config.filmCacheDays` is now refetched by the next
+  member to pick it, and a refresh that fails serves the cached row rather than refusing
+  the pick — which is what § Edge cases already said should happen.
+- **`config.reactionMaxLength` did not exist.** The docs amendment named it; the constant
+  was a loose export in `watch.ts`. It is in `config` now, beside `castCachedPerFilm`,
+  which is what CLAUDE.md asks for.
+- **SPEC still mandated the placeholder the 375px fix had just replaced** — the one line
+  this milestone amended SPEC five times and missed the sixth.
+- **The field's `maxLength` and the server disagreed about what a character is.** HTML
+  counts UTF-16 units and `validateReaction` counts code points, so core's own test
+  asserting 140 emoji are fine described something the shipped field stopped at 70. The
+  attribute is gone and the count beside it is the server's rule.
+- **A cancelled round was told "voting has closed"**, which is true of no cancelled round.
+- **`lineup: null` meant two things** — "redacted" on a round response and "not in this
+  projection" on the league page's summary. The second is now an absent key.
+- **Nothing stopped a future page importing the two revealing queries.** `listRoundSubmitters`
+  and `listRoundWatches` are exported from `@movie-league/db`, and pages may call that
+  package directly, so the comment on them was the only guard. `client-boundary.test.ts`
+  now pins both to `lib/api/watching.ts`.
+- **A migration test asserted less than its name claimed.** "Creates the unique before the
+  table that needs it" only checked the constraint existed afterwards — which every other
+  test in the package would also have failed to do if the order regressed. It now rebuilds
+  the broken order and asserts Postgres rejects it.
+- The where-to-watch route built the whole lineup, film join and user ids included, to
+  answer one yes-or-no question against M1's `max: 1` pool; four smaller notes on comments
+  and a caption that inferred "is finalised" from the first entry.
 
 **Three places this milestone went beyond SPEC.md**, each amended there and argued in
 DECISIONS.md: the lineup is ordered **by title**, because `created_at` is arrival order and

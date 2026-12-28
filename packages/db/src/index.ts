@@ -44,6 +44,7 @@ export {
   listPlayedTmdbIds,
   listRoundSubmissions,
   listRoundSubmitters,
+  listRoundTmdbIds,
   putSubmission,
   SubmissionError,
   withdrawSubmission,

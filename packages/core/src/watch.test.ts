@@ -1,13 +1,15 @@
 import { describe, expect, it } from 'vitest'
 import {
   canRecordWatch,
+  filmCacheIsStale,
   lineupIsVisible,
   orderLineup,
-  reactionMaxLength,
   submittersAreVisible,
   validateReaction,
   type LineupEntry,
 } from './watch'
+import { filmCacheDays, reactionMaxLength } from './config'
+import { addLocalDays } from './time'
 import type { RoundPhase } from './round'
 
 /**
@@ -164,5 +166,36 @@ describe('the order the lineup is served in', () => {
     const films = [entry(949, 'Heat'), entry(238, 'Collateral')]
     orderLineup(films)
     expect(films.map((film) => film.title)).toEqual(['Heat', 'Collateral'])
+  })
+})
+
+describe('when a cached film is worth fetching again', () => {
+  const timeZone = 'America/New_York'
+  const cachedAt = new Date('2027-01-04T15:00:00Z')
+
+  it('is not on the day it was cached', () => {
+    expect(filmCacheIsStale(cachedAt, cachedAt, timeZone)).toBe(false)
+  })
+
+  it('is not one local day short of the window', () => {
+    const almost = addLocalDays(cachedAt, filmCacheDays - 1, timeZone)
+    expect(filmCacheIsStale(cachedAt, almost, timeZone)).toBe(false)
+  })
+
+  it('is at the window, and after it', () => {
+    const due = addLocalDays(cachedAt, filmCacheDays, timeZone)
+    expect(filmCacheIsStale(cachedAt, due, timeZone)).toBe(true)
+    expect(filmCacheIsStale(cachedAt, new Date(due.getTime() + 1), timeZone)).toBe(true)
+  })
+
+  it('counts local days, so a DST boundary does not move it by an hour', () => {
+    // The same discipline as every other duration in this package -- SPEC.md
+    // § Durations: "+21 days" is the same wall-clock hour 21 local days later, not
+    // 504 fixed hours. A cache window is not a deadline, but a rule that drifts an
+    // hour twice a year is a rule nobody can reason about.
+    const beforeSpring = new Date('2027-03-01T20:00:00Z')
+    const due = addLocalDays(beforeSpring, 30, timeZone)
+    expect(due.getTime() - beforeSpring.getTime()).toBe(30 * 24 * 3_600_000 - 3_600_000)
+    expect(filmCacheIsStale(beforeSpring, new Date(due.getTime() - 1), timeZone)).toBe(false)
   })
 })

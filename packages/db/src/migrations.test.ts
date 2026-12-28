@@ -21,6 +21,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { PGlite } from '@electric-sql/pglite'
 import { drizzle } from 'drizzle-orm/pglite'
 import { migrate } from 'drizzle-orm/pglite/migrator'
+import { rejectionMessage } from './testing/rejection'
 
 const migrationsFolder = fileURLToPath(new URL('../migrations', import.meta.url))
 
@@ -109,15 +110,39 @@ describe('migration 0005, on a database that already cached films', () => {
     ).rejects.toThrow(/films_lead_actor_is_top_billed/u)
   })
 
-  it('creates the unique the watches foreign key needs before the table that needs it', async () => {
-    // drizzle-kit ordered the new table first and the altered table last, which fails
-    // with "there is no unique constraint matching given keys for referenced table".
-    // The statement was hoisted by hand; this is what says it stayed hoisted.
+  it('fails if the unique the watches foreign key needs is not hoisted above it', async () => {
+    // drizzle-kit writes the new table first and the altered table last, which puts
+    // `submissions_id_with_round` AFTER the composite foreign key that references it.
+    // The statement was moved by hand, and a regeneration of 0005 would quietly put
+    // it back. Asserting the constraint exists after a successful run proves nothing
+    // -- every test in the package runs these migrations, so a broken order fails
+    // everywhere. This reconstructs the broken order and asserts Postgres rejects it,
+    // which is the only way to know the hoist is doing work.
+    const dir = await foldersUpTo(5)
+    temporary.push(dir)
+
+    const file = join(dir, '0005_watches_and_cast.sql')
+    const statements = (await readFile(file, 'utf8')).split('--> statement-breakpoint')
+    const hoisted = statements.findIndex((one) => one.includes('submissions_id_with_round'))
+    expect(hoisted, 'the hoisted unique should still be first').toBe(0)
+    await writeFile(file, [...statements.slice(1), statements[0]].join('--> statement-breakpoint'))
+
+    // Through `rejectionMessage`, because Drizzle wraps the driver error as
+    // "Failed query: <the whole statement>" and hangs the real one off `cause` --
+    // and the statement text names every column involved, so matching the wrapper
+    // would pass whether Postgres complained or not.
+    expect(await rejectionMessage(migrate(drizzle({ client }), { migrationsFolder: dir }))).toMatch(
+      /no unique constraint matching given keys/u,
+    )
+  })
+
+  it('leaves the composite foreign key pointing at that unique', async () => {
     await applyUpTo(5)
 
-    const { rows } = await client.query<{ conname: string }>(
-      `SELECT conname FROM pg_constraint WHERE conname = 'watches_submission_in_round'`,
+    const { rows } = await client.query<{ conname: string; referenced: string }>(
+      `SELECT conname, confrelid::regclass::text AS referenced
+       FROM pg_constraint WHERE conname = 'watches_submission_in_round'`,
     )
-    expect(rows).toHaveLength(1)
+    expect(rows).toEqual([{ conname: 'watches_submission_in_round', referenced: 'submissions' }])
   })
 })

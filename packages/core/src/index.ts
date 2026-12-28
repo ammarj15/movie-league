@@ -16,6 +16,8 @@ export {
   votingDays,
   deadlineHourLocal,
   castCachedPerFilm,
+  reactionMaxLength,
+  filmCacheDays,
   extensionIncrementDays,
   backstopDays,
 } from './config'
@@ -101,9 +103,9 @@ export {
 } from './submission'
 export {
   canRecordWatch,
+  filmCacheIsStale,
   lineupIsVisible,
   orderLineup,
-  reactionMaxLength,
   submittersAreVisible,
   validateReaction,
   type LineupEntry,
