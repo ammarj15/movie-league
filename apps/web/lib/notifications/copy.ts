@@ -205,11 +205,16 @@ function bodyFor(due: DueNotification, context: CopyContext): Body | null {
         action: { label: 'See the results', path: roundPath },
       }
 
+    // Deliberately says only what is true of BOTH ways a round ends here. The earlier
+    // wording was "never reached three films", which is the expiry case -- and
+    // `canCancelRound` lets the commissioner cancel throughout `submitting`, including
+    // a round that already has three films and is waiting on a fourth member. M9's
+    // pre-review rendered that email and it told the whole league something false.
     case 'round_cancelled':
       return {
-        subject: `${round} ended without running — ${league}`,
+        subject: `${round} is over — ${league}`,
         lines: [
-          `${round} of ${league} never reached three films, so it is over and does not count toward the season.`,
+          `${round} of ${league} ended without being played, so it does not count toward the season.`,
           'A replacement round has been added to the end of the season.',
         ],
         action: { label: 'Open the league', path: leaguePath },
@@ -225,12 +230,17 @@ function bodyFor(due: DueNotification, context: CopyContext): Body | null {
         action: { label: 'Set the prompt', path: roundPath },
       }
 
+    // No sentence about drop-lowest. It is a per-season choice this function cannot
+    // see, so the line that was here asserted a rule that had not been applied to half
+    // the leagues reading it -- and a scoring rule explained in an email is a scoring
+    // rule that will be wrong the day it changes. The standings page states it, next to
+    // the table it was applied to.
     case 'season_ended':
       return {
         subject: `Season ${label.number}: final standings — ${league}`,
         lines: [
           `Season ${label.number} of ${league} is over and the final table is up.`,
-          'The lowest round is dropped where the season ran long enough for it.',
+          'Scores are frozen, and so is whoever came out on top.',
         ],
         action: { label: 'See the standings', path: `${leaguePath}/seasons` },
       }

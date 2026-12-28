@@ -77,7 +77,6 @@ const current = (overrides: Partial<RoundNotificationFacts> = {}): RoundNotifica
   state: state(),
   submitterIds: [],
   voterIds: [],
-  replacesRoundId: null,
   ...overrides,
 })
 
@@ -87,6 +86,7 @@ const league = (overrides: Partial<LeagueNotificationFacts> = {}): LeagueNotific
   current: current(),
   latestFinalisedRoundId: null,
   endedSeasonId: null,
+  latestReplacedRoundId: null,
   ...overrides,
 })
 
@@ -216,14 +216,11 @@ describe('dueNotifications', () => {
      * covers a commissioner's cancel too: `cancelRound` writes the replacement in the
      * same transaction.
      */
-    it('tells everyone when the round the current one replaces is over', () => {
+    it('tells everyone when a round has been replaced', () => {
       const due = dueNotifications(
         league({
-          current: current({
-            roundId: 'round-2',
-            state: state({ prompt: null }),
-            replacesRoundId: roundId,
-          }),
+          current: current({ roundId: 'round-2', state: state({ prompt: null }) }),
+          latestReplacedRoundId: roundId,
         }),
         at('2027-02-08T01:00:00Z'),
       )
@@ -234,6 +231,22 @@ describe('dueNotifications', () => {
         occurrence: '',
         recipients: roster,
       })
+    })
+
+    /**
+     * Read at the league level, not off the current round. `endSeasonEarly` leaves no
+     * running season at all, so a commissioner who cancels a round and ends the season
+     * two minutes later used to take the notice with them -- the same loss mode that
+     * cost `results_published` its email across a season boundary.
+     */
+    it('still tells everyone when the season has ended and there is no current round', () => {
+      const due = dueNotifications(
+        league({ current: null, latestReplacedRoundId: roundId, endedSeasonId: seasonId }),
+        at('2027-02-08T01:00:00Z'),
+      )
+
+      expect(kindsOf(due)).toEqual(['round_cancelled', 'season_ended'])
+      expect(find(due, 'round_cancelled').subjectId).toBe(roundId)
     })
   })
 
@@ -514,8 +527,8 @@ describe('dueNotifications', () => {
       league({
         current: current({
           state: state({ times: { ...times, submissionClosesAt: at('2027-01-12T01:00:00Z') } }),
-          replacesRoundId: 'round-0',
         }),
+        latestReplacedRoundId: 'round-0',
         latestFinalisedRoundId: 'round-minus-1',
         endedSeasonId: seasonId,
       }),

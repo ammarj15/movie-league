@@ -20,7 +20,14 @@ import { leagues, profiles, rounds, type LeagueRow, type RoundRow } from '../sch
 import { createLeague } from './leagues'
 import { joinLeague } from './roster'
 import { startSeason } from './seasons'
-import { extendDeadline, persistExtension, resolveCurrentRound } from './rounds'
+import {
+  cancelRound,
+  extendDeadline,
+  persistExtension,
+  resolveCurrentRound,
+  setPrompt,
+} from './rounds'
+import { appendRoundRow } from './round-chain'
 import { endSeasonEarly, finaliseRound } from './results'
 import { cacheFilm, putSubmission, type FilmInput } from './submissions'
 import { castBallot } from './votes'
@@ -173,6 +180,36 @@ describe('persisting an automatic extension', () => {
   })
 
   /**
+   * A round with no prompt has not opened and cannot, but its planned deadline still
+   * goes by -- so without a guard the derivation extends a round nobody is waiting on,
+   * and `setPrompt` then opens it for real still carrying the count. Reproduced by
+   * M9's pre-review.
+   */
+  it('leaves a round that has no prompt alone, however long it has sat there', async () => {
+    const replacement = await appendRoundRow(harness.db, {
+      seasonId: roundOne.seasonId,
+      timeZone,
+      now: opensAt,
+      prompt: null,
+    })
+
+    expect(
+      await persistExtension(harness.db, replacement.id, at('2027-03-20T02:00:00Z')),
+    ).toBeNull()
+    expect((await readRound(replacement.id)).extensionCount).toBe(0)
+
+    // And the prompt starts it from zero, rather than from whatever was there before.
+    const opened = await setPrompt(harness.db, replacement.id, {
+      prompt: 'best western',
+      now: at('2027-03-20T03:00:00Z'),
+    })
+    expect(opened.extensionCount).toBe(0)
+    expect(opened.originalSubmissionDeadline.getTime()).toBeGreaterThan(
+      at('2027-03-20T03:00:00Z').getTime(),
+    )
+  })
+
+  /**
    * The commissioner can only ever push a deadline later, and a tick must not pull it
    * back to the automatic value. The write is conditional on the derived value being
    * strictly later, which is what makes that impossible rather than merely unlikely.
@@ -248,7 +285,7 @@ describe('reading a league for the tick', () => {
     const read = await tick(expired)
 
     expect(read.facts.current?.roundId).not.toBe(roundOne.id)
-    expect(read.facts.current?.replacesRoundId).toBe(roundOne.id)
+    expect(read.facts.latestReplacedRoundId).toBe(roundOne.id)
     expect(read.labels.get(roundOne.id)).toMatchObject({ number: 1 })
 
     const due = dueNotifications(read.facts, expired)
@@ -257,6 +294,28 @@ describe('reading a league for the tick', () => {
       'prompt_needed',
     ])
     expect(due[0]?.subjectId).toBe(roundOne.id)
+  })
+
+  /**
+   * The loss M9's pre-review reproduced: `endSeasonEarly` leaves no running season, so
+   * reading the replaced round off the CURRENT round meant a commissioner who cancelled
+   * a round and ended the season two minutes later took the notice with them -- for a
+   * kind SPEC.md, PLAN.md and DECISIONS.md all name as one that cannot be lost.
+   */
+  it('still reports a cancelled round after the season it belonged to has ended', async () => {
+    const cancelledAt = at('2027-01-06T12:00:00Z')
+    await cancelRound(harness.db, roundOne.id, cancelledAt)
+    await endSeasonEarly(harness.db, roundOne.seasonId, at('2027-01-06T12:02:00Z'))
+
+    const when = at('2027-01-06T12:05:00Z')
+    const read = await tick(when)
+
+    expect(read.facts.current).toBeNull()
+    expect(read.facts.latestReplacedRoundId).toBe(roundOne.id)
+
+    const kinds = dueNotifications(read.facts, when).map((due) => due.kind)
+    expect(kinds).toContain('round_cancelled')
+    expect(kinds).toContain('season_ended')
   })
 
   /**

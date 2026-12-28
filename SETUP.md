@@ -262,9 +262,11 @@ This also generates enough database activity to stop the free project pausing.
 **Check a run's response body, not just that it ran.** The tick answers with a JSON report —
 `{"leagues":1,"sent":3,"skipped":0,"deferred":0,"failed":0,"errors":[]}`. `skipped` is the
 normal answer once the first run has been and gone: it counts notifications somebody already
-claimed. The two worth watching are `failed`, which is a message that will not be retried
-(usually an address Resend refused, or a member with no address at all), and `errors`, which
-names any league whose resolution threw.
+claimed. The two worth watching are `failed` and `errors`. `failed` is usually an address
+Resend refused or a member with no address at all, neither of which is retried — but it also
+counts an email whose copy could not be rendered, which *is* retried every tick until the bug
+behind it is fixed, so a `failed` that never goes away is a bug rather than a bad address.
+`errors` names any league whose resolution threw.
 
 **The tick is safe to call by hand**, from a terminal, as often as you like:
 

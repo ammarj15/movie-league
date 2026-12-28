@@ -85,16 +85,6 @@ export interface RoundNotificationFacts {
   readonly submitterIds: readonly string[]
   /** Eligible voters who have a ballot in. */
   readonly voterIds: readonly string[]
-  /**
-   * The round this one stands in for, cancelled or expired.
-   *
-   * The notice that a round is over is keyed on this rather than on a transition
-   * anybody witnessed, because expiry is pure clock and stores nothing -- the
-   * replacement materialised against it is the only durable record that it happened.
-   * It covers a commissioner's cancel too: `cancelRound` writes the replacement in the
-   * same transaction.
-   */
-  readonly replacesRoundId: string | null
 }
 
 export interface LeagueNotificationFacts {
@@ -114,6 +104,23 @@ export interface LeagueNotificationFacts {
   readonly latestFinalisedRoundId: string | null
   /** The league's latest ended season, if it has one. Same reasoning. */
   readonly endedSeasonId: string | null
+  /**
+   * The league's latest round that something was materialised to **replace**:
+   * cancelled by the commissioner, or expired.
+   *
+   * Keyed on the replacement rather than on a transition anybody witnessed, because
+   * expiry is pure clock and stores nothing -- the replacement is the only durable
+   * record that the round ended. And read at the **league** level rather than off the
+   * current round, which is where M9's pre-review found it: `endSeasonEarly` leaves no
+   * running season, so a commissioner who cancels a round and ends the season two
+   * minutes later used to take the notice with them. The same loss mode, in the same
+   * week, as the one that cost `results_published` -- see DECISIONS.md.
+   *
+   * A round cancelled **as a consequence of** the season ending has no replacement and
+   * is deliberately not announced: `season_ended` is that league's notice, and a round
+   * nobody was playing does not need its own. See DECISIONS.md.
+   */
+  readonly latestReplacedRoundId: string | null
 }
 
 /** The round timings, plus the one value only this file reads. */
@@ -183,14 +190,17 @@ export function dueNotifications(
   const round = (kind: NotificationKind, id: string, occurrence: string, to: readonly string[]) =>
     add(kind, 'round', id, occurrence, to)
 
+  // Keyed on durable state rather than on the current round, so that a season ending
+  // cannot carry the notice off with it.
+  if (facts.latestReplacedRoundId !== null) {
+    round('round_cancelled', facts.latestReplacedRoundId, '', everyone)
+  }
+
   if (facts.current) {
-    const { roundId, state, submitterIds, voterIds, replacesRoundId } = facts.current
+    const { roundId, state, submitterIds, voterIds } = facts.current
     const phase = roundPhase(state, now, config)
     const schedule = effectiveDeadlines(state, now, config)
     const { times, timeZone } = state
-
-    // The round this one stands in for is over, however it ended.
-    if (replacesRoundId !== null) round('round_cancelled', replacesRoundId, '', everyone)
 
     if (phase === 'submitting') {
       round('round_opened', roundId, '', everyone)

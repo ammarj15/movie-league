@@ -311,7 +311,14 @@ export async function setPrompt(
 
     const [updated] = await tx
       .update(rounds)
-      .set({ prompt: input.prompt, ...planRound(input.now, found.timeZone) })
+      .set({
+        prompt: input.prompt,
+        ...planRound(input.now, found.timeZone),
+        // Part of the rebase. The round is starting from here, so it has been extended
+        // zero times -- a count carried over from a placeholder deadline would have the
+        // league told about extensions that happened before the round existed.
+        extensionCount: 0,
+      })
       .where(eq(rounds.id, roundId))
       .returning()
     if (!updated) throw new RoundError('the prompt could not be written')
@@ -388,6 +395,12 @@ export async function persistExtension(
   now: Date,
 ): Promise<RoundRow | null> {
   return db.transaction(async (tx) => {
+    // The same self-destruct timer `finaliseRound` carries, and for the same pool:
+    // `readTickLeague` may have just opened and closed that transaction, and this one
+    // follows it over the instance's single connection on a request whose client is a
+    // cron job that may already have given up waiting.
+    await tx.execute(sql`SET LOCAL idle_in_transaction_session_timeout = '15s'`)
+
     const found = await roundWithZone(tx, roundId, true)
     if (!found) throw new RoundError('no such round')
 
@@ -396,6 +409,14 @@ export async function persistExtension(
     // round's deadline changes no phase and no score, and it would make the row
     // disagree with the results already published against it.
     if (round.status !== 'active') return null
+
+    // A round with no prompt has not opened and cannot: its five timestamps are a
+    // placeholder that `setPrompt` will rebase. Its planned deadline still goes by, so
+    // without this the derivation cheerfully extends a round nobody is waiting on --
+    // M9's pre-review reproduced a replacement round sitting unprompted for six weeks
+    // and being written `extension_count = 10`, then opening for real still carrying
+    // it. SPEC.md § Data model: "a round with a null prompt cannot open".
+    if (round.prompt === null) return null
 
     const state = stateOf(
       round,

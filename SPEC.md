@@ -1102,32 +1102,42 @@ row: a round extending again, the daily nudge for a missing prompt, and — easy
 | Voting deadline in 48h | `voting_48h` | only those who haven't voted | phase `voting`, inside the window |
 | Results published | `results_published` | everyone | the season's latest **finalised** round |
 | Round cancelled or expired | `round_cancelled` | everyone | the round the current one **replaces** |
-| Commissioner extended a live deadline | `deadline_extended` | everyone — this is the only visibility check on that power (see DECISIONS.md) | a stored deadline sits strictly above its automatic value |
+| Commissioner extended a live deadline | `deadline_extended` | everyone — this is the only visibility check on that power (see DECISIONS.md) | phase `submitting`, `watching` or `voting`, **and** a stored deadline sits strictly above its automatic value |
 | Next round needs a prompt | `prompt_needed` | commissioner only, daily until set | phase `scheduled` with a null prompt |
 | Season ended, final standings | `season_ended` | everyone | the league's latest **ended** season |
 
-**Three of those windows are deliberately not phases**, and the reason is the same in each
-case — the thing they announce leaves no phase behind to catch it in.
+**Three of those kinds are keyed on durable state rather than on a phase**, and so cannot be
+lost however long the scheduler is down. All three announce something whose phase is already
+over by the time anybody could be told.
 
-- **`results_published` keys on the finalised round.** Finalisation is lazy, so the
-  overwhelmingly common case is that a *page load* finalises a round and no tick ever
+- **`results_published` keys on the league's latest finalised round.** Finalisation is lazy,
+  so the overwhelmingly common case is that a *page load* finalises a round and no tick ever
   witnesses it. A kind that fired on "the tick finalised something" would never fire at all
   for a league that is keeping up.
-- **`round_cancelled` keys on `rounds.replaces_round_id`.** Expiry is pure clock and stores
-  nothing, so the replacement materialised against the round is the only durable record that
-  it ended. It covers a commissioner's cancel too, since that writes its replacement in the
-  same transaction.
-- **`deadline_extended` keys on a comparison, not a record.** Nothing may persist into
-  `voting_opens_at` or `voting_closes_at` except a commissioner (see § Data model), and the
-  tick persists into `submission_closes_at` only the value the automatic rule already
-  derived. A stored deadline strictly *above* its automatic value therefore has exactly one
-  possible author.
+- **`round_cancelled` keys on the league's latest **replaced** round.** Expiry is pure clock
+  and stores nothing, so the replacement materialised against the round is the only durable
+  record that it ended. It covers a commissioner's cancel too, since that writes its
+  replacement in the same transaction. A round cancelled *as a consequence of* the season
+  ending has no replacement and is deliberately not announced — `season_ended` is that
+  league's notice.
+- **`season_ended` keys on the league's latest ended season.**
 
-**A phase shorter than the tick interval takes its email with it.** The eight phase-window
-kinds are due *while the league is in that phase*; a round whose entire `voting` phase opens
-and closes inside one five-minute gap sends no "voting opens" mail. That is the price of
-deriving mail from state rather than keeping a transition log, it is bounded at five minutes,
-and the three kinds that must never be lost are exactly the three above. See DECISIONS.md.
+All three are read at the **league** level, never off the current round or the latest season.
+Both of those narrower readings shipped during M9 and both lost an email at a boundary: a
+commissioner starting a new season the evening results published, and a commissioner ending a
+season two minutes after cancelling a round. See DECISIONS.md.
+
+**`deadline_extended` keys on a comparison, not a record.** Nothing may persist into
+`voting_opens_at` or `voting_closes_at` except a commissioner (see § Data model), and the tick
+persists into `submission_closes_at` only the value the automatic rule already derived. A
+stored deadline strictly *above* its automatic value therefore has exactly one possible
+author. It is still gated to a live phase, so unlike the three above it *can* be lost.
+
+**A phase shorter than the tick interval takes its email with it.** The other eight kinds are
+due only *while* the league is in a given phase; a round whose entire `voting` phase opens and
+closes inside one five-minute gap sends no "voting opens" mail. That is the price of deriving
+mail from state rather than keeping a transition log, it is bounded at the tick interval, and
+it cannot reach the three kinds above. See DECISIONS.md.
 
 ---
 

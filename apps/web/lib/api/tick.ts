@@ -44,8 +44,15 @@ export interface TickReport {
   /** Claims given back for a send the provider never accepted. These retry. */
   readonly deferred: number
   /**
-   * Messages that could not be sent and will not be retried: a refused address, a
-   * recipient with no address at all, or copy that could not be rendered.
+   * Messages that were not sent.
+   *
+   * Two of the three keep their claim and will not be retried -- an address the
+   * provider refused, and a member with no address at all -- because both will be just
+   * as wrong in five minutes. The third, copy that could not be rendered, is **not**
+   * claimed and *is* retried: a render failure is a bug in this deployment rather than
+   * in one member's row, so the email should go out the moment it is fixed. An earlier
+   * version of this comment said all three were final, which was wrong about the one
+   * case where retrying is the whole point.
    */
   readonly failed: number
   /**
@@ -103,7 +110,14 @@ async function deliver(
   const tally = { sent: 0, skipped: 0, deferred: 0, failed: 0 }
   if (due.length === 0) return tally
 
-  const addresses = await listEmailAddresses(db, read.facts.activeMemberIds)
+  // The union of every recipient list, not the active roster. `prompt_needed` goes to
+  // `leagues.commissioner_id`, which DECISIONS.md records is NOT constrained to agree
+  // with `league_members.role` -- and a commissioner missing from this map would have
+  // the daily nag claimed, counted failed, and then never retried, losing it for that
+  // day and every day after. Found by M9's pre-review.
+  const addresses = await listEmailAddresses(db, [
+    ...new Set(due.flatMap((notification) => notification.recipients)),
+  ])
   const context = {
     siteUrl: siteUrl(),
     leagueId: read.leagueId,
@@ -115,8 +129,9 @@ async function deliver(
 
   for (const notification of due) {
     // Rendered once per kind rather than once per recipient: the body is the same for
-    // everyone, and only `to` differs. A kind the copy cannot render is a bug in this
-    // deployment, not in one member's row, so it fails for the whole notification.
+    // everyone, and only `to` differs. A kind the copy cannot render fails for the
+    // whole notification, and -- deliberately -- without claiming anything, so it is
+    // retried once the bug behind it is fixed.
     const email = renderNotification(notification, context)
     if (!email) {
       tally.failed += notification.recipients.length

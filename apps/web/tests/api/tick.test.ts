@@ -409,7 +409,7 @@ describe('the mail a round generates as it runs', () => {
     resetNotifier()
     await tick(at('2027-02-07T02:00:00Z'))
 
-    expect(subjects()).toContain('Round 1 ended without running — Thursday Film Club')
+    expect(subjects()).toContain('Round 1 is over — Thursday Film Club')
     expect((await readRound(roundId)).status).toBe('active')
   })
 })
@@ -498,7 +498,7 @@ describe('the guarantee that skipping every tick costs only mail', () => {
     await tick(pastBackstop)
 
     expect(await readRound(roundId)).toEqual(before)
-    expect(subjects()).toContain('Round 1 ended without running — Thursday Film Club')
+    expect(subjects()).toContain('Round 1 is over — Thursday Film Club')
   })
 })
 
