@@ -151,7 +151,8 @@ export function Ballot({
                 key={entry.submissionId}
                 className="border-ink/15 flex items-center gap-2 rounded-lg border p-2"
               >
-                <span className="min-w-0 flex-1 truncate text-sm">{entry.film.title}</span>
+                {/* Wraps rather than truncating: see the ranked rows below. */}
+                <span className="min-w-0 flex-1 text-sm">{entry.film.title}</span>
                 <button
                   type="button"
                   onClick={() => setRanking((current) => [...current, entry.submissionId])}
@@ -281,7 +282,22 @@ function RankedList({
   onRemove: (submissionId: string) => void
 }) {
   const rows = useRef<(HTMLLIElement | null)[]>([])
+  /**
+   * Which row is being dragged, in a ref as well as in state.
+   *
+   * The ref is what the move handler reads; the state only draws the highlight. A
+   * handler that read the state would miss a gesture whose down, move and up all land
+   * in one frame -- React has not re-rendered yet, so the closure still sees `null`
+   * and the drag does nothing. That is not a hypothetical: it is a flick on a phone,
+   * and it is how this was found.
+   */
+  const draggingRef = useRef<number | null>(null)
   const [dragging, setDragging] = useState<number | null>(null)
+
+  const stopDragging = () => {
+    draggingRef.current = null
+    setDragging(null)
+  }
 
   if (ranking.length === 0) {
     return (
@@ -308,63 +324,80 @@ function RankedList({
           ref={(node) => {
             rows.current[index] = node
           }}
-          className={`border-ink/15 flex items-center gap-2 rounded-lg border p-2 ${
+          className={`border-ink/15 flex flex-col gap-2 rounded-lg border p-2 ${
             dragging === index ? 'bg-ink/5' : ''
           }`}
         >
-          <span
-            // The drag handle. `aria-hidden` because the arrows beside it do the same
-            // job for anybody not using a pointer, and announcing an undraggable
-            // gripper to a screen reader is noise.
-            aria-hidden
-            onPointerDown={(event) => {
-              event.currentTarget.setPointerCapture(event.pointerId)
-              setDragging(index)
-            }}
-            onPointerMove={(event) => {
-              if (dragging === null) return
-              const over = rowUnder(event.clientY)
-              if (over !== null && over !== dragging) {
-                onMove(dragging, over)
-                setDragging(over)
-              }
-            }}
-            onPointerUp={() => setDragging(null)}
-            onPointerCancel={() => setDragging(null)}
-            className="flex min-h-12 w-8 shrink-0 cursor-grab touch-none items-center justify-center text-lg opacity-40"
-          >
-            ⠿
-          </span>
-          <span className="w-5 shrink-0 text-sm opacity-60">{index + 1}.</span>
-          <span className="min-w-0 flex-1 truncate text-sm">
-            {byId.get(submissionId)?.film.title ?? 'A film from this round'}
-          </span>
-          <button
-            type="button"
-            onClick={() => onMove(index, index - 1)}
-            disabled={index === 0}
-            aria-label={`Move ${byId.get(submissionId)?.film.title ?? 'this film'} up`}
-            className="border-ink/20 min-h-12 w-10 rounded-lg border text-base disabled:opacity-30"
-          >
-            ↑
-          </button>
-          <button
-            type="button"
-            onClick={() => onMove(index, index + 1)}
-            disabled={index === ranking.length - 1}
-            aria-label={`Move ${byId.get(submissionId)?.film.title ?? 'this film'} down`}
-            className="border-ink/20 min-h-12 w-10 rounded-lg border text-base disabled:opacity-30"
-          >
-            ↓
-          </button>
-          <button
-            type="button"
-            onClick={() => onRemove(submissionId)}
-            aria-label={`Skip ${byId.get(submissionId)?.film.title ?? 'this film'}`}
-            className="border-ink/20 min-h-12 w-10 rounded-lg border text-base"
-          >
-            ×
-          </button>
+          {/*
+            Two lines, not one, and this is what the 375px run cost. A single row has
+            a handle, a number and three 40px controls in it, which leaves about 115px
+            for the title on a 375px screen -- "Dr. Strangelove or: How I Learned to
+            Stop Worrying and Love the Bomb" renders as "Dr. Stran...", and a ballot
+            whose rows cannot be told apart is not a ballot. The controls get their own
+            line and the title gets the width. Third bug of this shape in three
+            milestones: copy that is in the DOM is not copy that is on the screen.
+          */}
+          <div className="flex items-center gap-2">
+            <span
+              // The drag handle. `aria-hidden` because the arrows beside it do the same
+              // job for anybody not using a pointer, and announcing an undraggable
+              // gripper to a screen reader is noise.
+              aria-hidden
+              onPointerDown={(event) => {
+                event.currentTarget.setPointerCapture(event.pointerId)
+                draggingRef.current = index
+                setDragging(index)
+              }}
+              onPointerMove={(event) => {
+                const from = draggingRef.current
+                if (from === null) return
+                const over = rowUnder(event.clientY)
+                if (over !== null && over !== from) {
+                  onMove(from, over)
+                  draggingRef.current = over
+                  setDragging(over)
+                }
+              }}
+              onPointerUp={stopDragging}
+              onPointerCancel={stopDragging}
+              className="flex min-h-12 w-8 shrink-0 cursor-grab touch-none items-center justify-center text-lg opacity-40"
+            >
+              ⠿
+            </span>
+            <span className="w-5 shrink-0 text-sm opacity-60">{index + 1}.</span>
+            <span className="min-w-0 flex-1 text-sm">
+              {byId.get(submissionId)?.film.title ?? 'A film from this round'}
+            </span>
+          </div>
+
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => onMove(index, index - 1)}
+              disabled={index === 0}
+              aria-label={`Move ${byId.get(submissionId)?.film.title ?? 'this film'} up`}
+              className="border-ink/20 min-h-12 w-10 rounded-lg border text-base disabled:opacity-30"
+            >
+              ↑
+            </button>
+            <button
+              type="button"
+              onClick={() => onMove(index, index + 1)}
+              disabled={index === ranking.length - 1}
+              aria-label={`Move ${byId.get(submissionId)?.film.title ?? 'this film'} down`}
+              className="border-ink/20 min-h-12 w-10 rounded-lg border text-base disabled:opacity-30"
+            >
+              ↓
+            </button>
+            <button
+              type="button"
+              onClick={() => onRemove(submissionId)}
+              aria-label={`Skip ${byId.get(submissionId)?.film.title ?? 'this film'}`}
+              className="border-ink/20 min-h-12 w-10 rounded-lg border text-base"
+            >
+              ×
+            </button>
+          </div>
         </li>
       ))}
     </ol>
