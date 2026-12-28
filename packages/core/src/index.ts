@@ -81,6 +81,7 @@ export {
   canEndSeasonEarly,
   canExtendDeadline,
   effectiveDeadlines,
+  everyBallotIsIn,
   roundPhase,
   type EndSeasonVerdict,
   type RoundPhase,
@@ -90,6 +91,16 @@ export {
   type RoundTimes,
   type RoundTimingConfig,
 } from './round'
+export {
+  ballotCost,
+  canSubmitBallot,
+  validateBallot,
+  type BallotCost,
+  type BallotDecision,
+  type BallotInput,
+  type BallotRefusal,
+  type RankedFilm,
+} from './ballot'
 export {
   canWithdrawSubmission,
   decideSubmission,

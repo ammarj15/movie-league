@@ -2,9 +2,9 @@
  * What phase a round is in, and when its deadlines actually fall.
  *
  * SPEC.md § "Phase is derived, not stored": a round's phase is a pure function of
- * `(prompt presence, stored deadlines, submissions ordered by created_at, active roster
- * size, now)`. There
- * is no scheduler in this file and there does not need to be one. That is the guarantee
+ * `(prompt presence, stored deadlines, submissions ordered by created_at, ballots,
+ * active roster size, now)`. There is no scheduler in this file and there does not need
+ * to be one. That is the guarantee
  * the whole design exists to buy -- *a missed or delayed scheduler run never changes any
  * member's score, deadline or phase; it delays email, nothing else.*
  *
@@ -80,6 +80,22 @@ export interface RoundState {
    * duration of a season, so this cannot move under a live round.
    */
   readonly activeMembers: number
+  /**
+   * How many eligible voters have a ballot in: distinct `votes.voter_id` for this
+   * round.
+   *
+   * The other half of the early close, and a **count** rather than timestamps on
+   * purpose. The submission close needs to know *when* the last film arrived, because
+   * the whole 21-day watching chain is measured from it; nothing downstream of voting
+   * is measured from the last ballot, and `votes` carries no timestamp for one. What
+   * finalisation records is `round_results.finalised_at`, which is the moment of the
+   * write rather than of the ballot.
+   *
+   * An eligible voter is a member with a submission in this round, so the target is
+   * `submittedAt.length` and not `activeMembers` -- a member who never submitted
+   * cannot vote and the round must not wait for them.
+   */
+  readonly ballotsCast: number
 }
 
 export interface RoundSchedule {
@@ -298,9 +314,33 @@ export function roundPhase(
   if (!viable) return 'expired'
 
   if (now.getTime() < schedule.votingOpens.getTime()) return 'watching'
-  if (now.getTime() < schedule.votingCloses.getTime()) return 'voting'
-  return 'awaiting_finalisation'
+  if (now.getTime() >= schedule.votingCloses.getTime()) return 'awaiting_finalisation'
+
+  // The other early close, and the reason it is asked HERE rather than above the
+  // `votingOpens` comparison: a ballot cannot be cast before voting opens -- the route
+  // refuses it and `canSubmitBallot` is the predicate -- but a derivation that asked
+  // first would let one bad row skip the entire watching window, and nothing
+  // downstream would notice. The phase may only ever end `voting` early.
+  return everyBallotIsIn(state, config) ? 'awaiting_finalisation' : 'voting'
 }
+
+/**
+ * Whether every eligible voter has balloted, which is what `voting` is waiting for.
+ *
+ * SPEC.md § "A phase ends when its work is done". Eligible voters are the members with
+ * a submission in this round, so the comparison is against `submittedAt.length`.
+ *
+ * The three-film minimum is checked as well, for the same reason the submission close
+ * checks it: `ballotsCast >= submittedAt.length` is trivially true at zero of zero, and
+ * "everybody has voted" must never become the thing that walks an unfilled round
+ * forward. A round below the minimum extends to the backstop and then expires.
+ *
+ * It is monotone, like the rest of the file: a ballot is final when submitted, so the
+ * count only ever rises, and the roster is locked for the season.
+ */
+export const everyBallotIsIn = (state: RoundState, config: RoundTimingConfig = timing): boolean =>
+  state.submittedAt.length >= config.minSubmissionsPerRound &&
+  state.ballotsCast >= state.submittedAt.length
 
 /**
  * Whether the commissioner may cancel this round outright.
