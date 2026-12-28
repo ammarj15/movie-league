@@ -321,6 +321,91 @@ with no way to submit a film, and the tests say so rather than pretending otherw
 any client bundle (grep the built output). Screenshots of search, the duplicate block, and
 the overlap warning dialog. Screenshot of the attribution notice.
 
+**Status: DONE.** Verified against the live Supabase project, driving the real UI with a real
+TMDB key.
+
+- `pnpm verify` green at 693 tests, up from 580 at the end of M4.
+- `next build` clean, with `/rounds/[id]`, `/api/rounds/[id]/search` and
+  `/api/rounds/[id]/submission` registered.
+- **Two independent proofs that the TMDB key cannot reach a browser.**
+  `tests/client-boundary.test.ts` walks the transitive closure of every `'use client'`
+  module and fails if one reaches `@/lib/tmdb`, `@/lib/env`, `@/lib/db`, `@/lib/auth`,
+  `@movie-league/db` or `drizzle-orm`, and pins the token to exactly one reader.
+  `pnpm check:bundle` builds for real and greps `.next/static` for every secret's
+  **value**; CI runs it as its own step. The script was proved by planting a leak — a
+  throwaway client component rendering the token through a `NEXT_PUBLIC_` variable — and
+  the first version walked straight past it, because it searched for its own placeholders
+  while `next build` quietly loaded `.env.local`. Fixed, re-run against the same planted
+  leak, and it fails.
+- Migration 0004 applied to the live project. `films` and `submissions` arrived with RLS
+  on, zero policies, and `anon`/`authenticated` holding no grant of any kind — M1's
+  revoked **default privileges** holding for the second milestone running.
+- **Live run through the UI.** Started a season, searched the real TMDB for "heat",
+  picked *Heat (1995)* and watched it cached with its director and poster. Changed the
+  pick to *The Insider* and confirmed in the database that `created_at` had not moved
+  while `updated_at` had — a member changing their mind is not a new arrival, and the
+  phase function orders by `created_at`.
+- **The two blocks and the warning, on real data.** Picking *Collateral*, which another
+  member held, was refused with "Collateral is already in this round" — the film named,
+  the member never. Picking *The Insider* against that same *Collateral* raised "another
+  film in this round is also by Michael Mann", naming the director and neither the film
+  nor whose it was; "Pick it anyway" went through and nothing had been written before it.
+- **The early close, on real data.** The third film landed at 19:36 local and round 1
+  derived as `watching` on the next page load, with voting opening **Sun Jan 17 at 19:36**
+  — 21 local days from the close, not from the Dec 30 deadline, which would have given
+  Jan 20. No tick exists and none ran. The stored `voting_opens_at` sat at its floor,
+  `opens_at` + 21 local days, exactly as the new `planRound` writes it.
+- Screenshots at 375px and desktop: the round page, TMDB search results with posters, the
+  overlap dialog, the picked film, and the league page showing "2 of 3 films in, yours
+  among them". The 375px captures were taken by rendering the real page in a 375×812
+  same-origin iframe, because Chrome will not size a window below ~614px on macOS.
+- All fixtures removed afterwards; the live database is back to the single league and
+  single member M4 left it with.
+
+**Two bugs only the live run could find**, both fixed and re-proven there:
+
+- **The overlap warning rendered below twenty search results.** A member who clicked the
+  first result watched the page do nothing, with the thing it was waiting for a screen and
+  a half further down. Every test passed — the API returned exactly the right 409. This is
+  the third bug of this shape after M1's "you are the member" and M4's commissioner
+  buttons that could not work, and DECISIONS.md now names the general form: *the API is
+  right and the page is a lie*.
+- **A label that lied about the hour.** The round panel annotates every deadline with
+  "· set 20:00 <zone>", which is true of every deadline the template generates and false
+  of a round that closed early: the live run produced "Voting opens Sun, Jan 17, 7:39 PM ·
+  set 20:00 America/New York". `isAtDeadlineHour` in core answers whether an instant really
+  is at the league's deadline hour, and the note only appears when it is.
+
+**The pre-review subagent found six more, one of them a regression this milestone caused.**
+
+- **An appended round opened while the previous one was still voting.** `chainEnd` planned
+  from the stored `voting_closes_at`, which M5 turned into a floor three days before a
+  healthy round's real close. Reachable through the shipped route. The test that should
+  have caught it compared against that same column, so it passed on both sides; it now
+  asserts round 1's *phase* at the instant round 2 opens.
+- **Withdrawal was check-then-delete with no lock**, so a third film landing in between
+  could reopen a round that had already revealed its lineup. The count and the delete now
+  share a transaction behind a row lock.
+- **A submission was written with the id that was asked for rather than the one TMDB
+  returned**, which 500s on any merged id.
+- `cacheFilm` read `new Date()` — the only wall clock outside `lib/clock.ts`; the TMDB
+  fetch had no timeout, which with M1's deliberate `max: 1` pool parks the whole instance;
+  and `PUT /submission` answered 409 where search answers 503 for the same failure.
+- And one more comment that lied: `client-boundary.test.ts` claimed to follow imports while
+  only matching each file's own directive. It now walks the closure.
+
+**Three places this milestone corrected SPEC.md**, each amended there rather than coded
+around: the stored voting timestamps are a **floor written at the earliest instant each could
+fall**, not the template's prediction, because a floor at the prediction silently cancels the
+early close for every league that keeps up; a round that closes early has deadlines that are
+**not** at 20:00, which § Durations claimed without exception; and search results flag a film
+the league has *played* but never one *picked in this round*, which is now visibility rule 8.
+
+**Deferred, with reasons recorded:** voting's early close and the ballot inputs to the phase
+function wait for M7/M8, which own ballots — PLAN already puts the trigger in M8, since it
+*is* a finalisation. Watch providers ("where to stream it in your region") are not cached in
+`films` and are M6's to fetch live, because they are per-region and change weekly.
+
 ---
 
 ## M6 — Watching and reactions

@@ -611,9 +611,12 @@ lands past the gap by exactly its width. On a fall-back repeat, take the earlier
 **Why:** a deadline must never move *earlier* — that is the one direction SPEC.md forbids
 everywhere else — so a gap shifts forward. An ambiguity resolves to the earlier instant for the
 mirror-image reason: the later one would hand out a free extra hour by accident of the calendar.
-**Cost:** neither can currently happen, because no zone transitions at 20:00. They are
-implemented and tested anyway: this is a general conversion, and the zone database changes by
-political decision rather than by rule.
+**Cost:** none, and the reason has changed. Through M4 this read "neither can currently
+happen, because no zone transitions at 20:00" — true while every deadline was generated at the
+deadline hour. **M5 made both branches reachable.** A round that closes early anchors its
+cascade on the instant the last member submitted, which is an arbitrary wall-clock time, so
+`addLocalDays` can now land on a gap or a repeat for real. The branches were implemented and
+tested before anything could reach them, which is the only reason that change was free.
 
 ### Extension increments are stepped, not divided
 **Chosen:** find `k` by stepping `original + k × increment` until it passes `t`.
@@ -1027,3 +1030,32 @@ The feature was right; the sentence next to it was left over from the world befo
 that breaks it does not update the copy. `isAtDeadlineHour` asks the calendar instead, so the
 note can only appear when it is true. Worth checking every other hardcoded fact in the UI when
 a new path reaches it.
+
+### Planned an appended round from a column whose meaning had just changed
+**What happened:** `chainEnd` read the previous round's stored `voting_closes_at` to decide
+when an appended round opens. That was exact until M5 made the column a floor at
+`opens_at` + 25 local days, three days before a healthy round's effective close at +28 — so
+"add a round to the season" opened round 2 while round 1 was still voting, against a SPEC whose
+first sentence about rounds is that they never overlap.
+**How it was caught:** the pre-review subagent. The test that covered this asserted
+`added.opensAt === roundOne.votingClosesAt` — the very column whose meaning changed — so it
+passed on both sides of the regression, and one web test had been running every already-played
+case against two simultaneously open rounds without noticing.
+**The rule:** changing what a column *means* is a change to every reader of it, and a test that
+compares two values from the same side of the change cannot see it. The test now asserts round
+1's **phase** at the instant round 2 opens, which is what SPEC actually says — a property, not
+a coincidence between two numbers. When a stored value stops being the thing it was named
+after, grep for its readers before trusting the suite.
+
+### Guarded the round's three-film minimum with a check and then a bare delete
+**What happened:** `DELETE /api/rounds/:id/submission` checked `canWithdrawSubmission` against
+a count read earlier in the request, then issued an unguarded `DELETE`. A third film committing
+between the two dropped a round that had just reached three — and, in a league of three, had
+already early-closed into `watching` with the lineup revealed — back to two films and back into
+`submitting`.
+**How it was caught:** the pre-review subagent, by noticing that every *other* guarded write in
+`packages/db` takes a row lock and this one did not.
+**The rule:** "the route checks it first" is a better error message, never an invariant. If a
+rule is what makes something else monotone — and SPEC.md names this one as one of three facts
+that make the early close as stable as a stored timestamp — the database has to hold it, in the
+same transaction as the write it guards.

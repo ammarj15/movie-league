@@ -327,6 +327,16 @@ Deadlines are generated at **20:00 local time** (config: `deadlineHourLocal`) in
 rather than midnight, so "tonight" means the same day to everyone in the league's zone and a
 deadline never lands while the whole group is asleep.
 
+**A round that closes early is the one exception, and it is unavoidable.** When every active
+member has submitted, the chain is measured from the moment the last one did — see
+[A phase ends when its work is done](#a-phase-ends-when-its-work-is-done) — so voting opens
+at *that* wall-clock minute, 21 local days on, and not at 20:00. The alternative would be to
+round forward to the next 20:00, which costs the league up to a day for no reason, or to
+shorten the watching window, which the whole cascade exists to prevent. Any copy that names
+the deadline hour beside a deadline must therefore check that the deadline really is at it;
+`isAtDeadlineHour` is that check, and the M5 live run found the note printed beside 7:39 PM
+before it existed.
+
 The rule is exactly that — *the deadline hour, N local days on* — and **not** "at least N × 24
 hours away". So a window can be up to four hours short of its nominal length, and only ever
 that: the shortfall is `the anchor's local time − 20:00`, which is non-zero only when the
