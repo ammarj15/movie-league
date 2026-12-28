@@ -4,13 +4,16 @@ import {
   getLeagueForMember,
   getMySubmission,
   isSeasonInProgress,
+  listSeasons,
   resolveCurrentRound,
 } from '@movie-league/db'
 import { membersNeededToStartSeason, rosterIsOpen } from '@movie-league/core'
 import { getSessionUserId } from '@/lib/auth'
 import { getDb } from '@/lib/db'
 import { now } from '@/lib/clock'
+import { latestStandings } from '@/lib/api/standings'
 import { CommissionerControls } from './commissioner-controls'
+import { Leaderboard } from './leaderboard'
 import { InvitePanel } from './invite-panel'
 import { Roster, type RosterMember } from './roster'
 import { RoundPanel } from './round-panel'
@@ -34,8 +37,19 @@ export default async function LeaguePage({ params }: { params: Promise<{ id: str
   // disagree about what round the league is on -- and so a page load is one of the
   // two things that materialises a replacement for an expired round.
   const instant = now()
+  // Also the request that finalises a round whose voting has closed -- SPEC.md
+  // § "Finalisation is lazy and idempotent", whichever comes first. So the standings
+  // read below include it rather than lagging a page load behind.
   const current = await resolveCurrentRound(getDb(), league.id, instant)
   const mySubmission = current ? await getMySubmission(getDb(), current.round.id, userId) : null
+
+  // The newest season that HAS a table, not the running one and not simply the newest.
+  // Finalising the last round ends a season and leaves no current round, so reading the
+  // running season would blank the table at the moment somebody came to look at it --
+  // and a season whose first round has not finalised yet would hide the one before it
+  // for weeks.
+  const standings = await latestStandings(getDb(), league.id)
+  const hasSeasons = (await listSeasons(getDb(), league.id)).length > 0
 
   // The roster locks when round 1 OPENS, not when a season is created -- a season
   // scheduled but not yet open still lets the commissioner change who is in it.
@@ -79,6 +93,21 @@ export default async function LeaguePage({ params }: { params: Promise<{ id: str
         rosterLocked={rosterLocked}
         maxMembers={league.maxMembers}
       />
+
+      {standings ? (
+        <Leaderboard standings={standings} leagueId={league.id} />
+      ) : (
+        // The archive link lives inside the leaderboard, so a league with seasons but
+        // no table yet would have no way to reach it at all.
+        hasSeasons && (
+          <Link
+            href={`/leagues/${league.id}/seasons`}
+            className="text-sm underline underline-offset-4 opacity-70"
+          >
+            Past seasons
+          </Link>
+        )
+      )}
 
       {current ? (
         <RoundPanel

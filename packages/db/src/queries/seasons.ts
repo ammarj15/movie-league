@@ -147,6 +147,27 @@ export async function getSeasonLeagueId(db: Db, seasonId: string): Promise<strin
   return season?.leagueId ?? null
 }
 
+/**
+ * Every season a league has had, newest first.
+ *
+ * The archive reads this. Newest first because that is the order somebody looking for
+ * "who won last time" wants, and the running season -- if there is one -- sorts to the
+ * top of it by the same rule.
+ */
+export async function listSeasons(db: Db, leagueId: string): Promise<SeasonRow[]> {
+  return db
+    .select()
+    .from(seasons)
+    .where(eq(seasons.leagueId, leagueId))
+    .orderBy(desc(seasons.number))
+}
+
+/** One season by id, whatever its status. */
+export async function getSeason(db: Db, seasonId: string): Promise<SeasonRow | null> {
+  const [season] = await db.select().from(seasons).where(eq(seasons.id, seasonId)).limit(1)
+  return season ?? null
+}
+
 /** The league's running season, if it has one. */
 export async function getRunningSeason(db: Db, leagueId: string): Promise<SeasonRow | null> {
   const [season] = await db

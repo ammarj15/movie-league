@@ -5,8 +5,11 @@ import { now } from '@/lib/clock'
 import { readRoundForMember, serialiseRound } from '@/lib/api/seasons'
 import { TmdbAttribution } from '@/app/tmdb-attribution'
 import { canRecordWatch, canSubmitBallot, submittersAreVisible } from '@movie-league/core'
+import { buildResults } from '@/lib/api/results'
+import { getDb } from '@/lib/db'
 import { Ballot } from './ballot'
 import { Lineup } from './lineup'
+import { Results } from './results'
 import { SubmissionPanel } from './submission-panel'
 
 /**
@@ -35,6 +38,12 @@ export default async function RoundPage({ params }: { params: Promise<{ id: stri
   // but no ballot to cast and nothing yet to report. A member looking back at a round
   // that has closed still sees what they ranked, or that they did not vote.
   const votingHasStarted = phase !== 'watching'
+
+  // Built here rather than fetched from `/api/rounds/:id/results`, for the reason
+  // DECISIONS.md § "Pages read through the query layer" gives: the page and the route
+  // go through the same builder, so neither can redact differently from the other.
+  // Null until the round finalises -- the gate is inside `buildResults`.
+  const results = await buildResults(getDb(), round.id, phase)
 
   return (
     <main className="mx-auto flex min-h-dvh w-full max-w-md flex-col gap-8 px-5 py-10">
@@ -82,6 +91,13 @@ export default async function RoundPage({ params }: { params: Promise<{ id: stri
           open={canSubmitBallot(phase)}
         />
       )}
+
+      {/*
+        Above the lineup once there is one: on results night the table IS the page,
+        and the films below it are what a member reads next. The ballot sat here for
+        the same reason while voting was open, and by now there is no ballot to cast.
+      */}
+      {results && <Results results={results} />}
 
       {/*
         Null means there is no lineup to show yet, not an empty one -- the API's

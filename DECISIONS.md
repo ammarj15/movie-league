@@ -979,6 +979,193 @@ was added for.
 derivation inside a database call, which is exactly the layering `packages/core` exists to
 prevent. The lock is the right mechanism; it needs its other end. Found by M7's pre-review.
 
+### Finalisation is a read, so `awaiting_finalisation` is unobservable over HTTP
+**Chosen:** every read of a round that derives as `awaiting finalisation` finalises it before
+answering. `resolveCurrentRound` and `readRoundForMember` both do it, which covers the round
+page, the league page, `GET /api/rounds/:id`, the results route and the re-read at the end of
+the ballot route.
+**Alternatives:** finalise only on the results route, so the phase stays visible elsewhere;
+finalise only in M9's tick, and show `awaiting finalisation` until it runs.
+**Why:** SPEC.md § "Finalisation is lazy and idempotent" says *the first request that needs
+results*, and on a league page that is every request — the standings need the round. The
+alternative leaves a league looking at "results are being counted" with nothing counting them,
+which is precisely the scheduler dependency the derived-phase design exists to remove. It also
+makes the last ballot do what SPEC.md § Results says it does: "Voting closes. The round
+finalises. The next round opens immediately", in that one request.
+**The consequence is worth stating plainly:** no member can ever see `awaiting_finalisation`.
+It is still a real state — it is what the database holds between a ballot committing and the
+next request, and it can last days — and `roundPhase` still derives it. What changed is that
+observing it ends it.
+**So the redaction for that phase is tested against the builder, not the route.** M7's API
+test asserted it over `GET /api/rounds/:id` and can no longer reach it; it now calls
+`buildLineup` with the phase handed in, which is strictly more, because a rule that no route
+can exercise is exactly the rule that rots.
+**Cost:** one extra round-trip on the request that happens to be first, and a test that is a
+unit test where it used to be an integration test.
+
+### The next round opens at the finalisation instant, not at the voting deadline
+**Chosen:** `openNextRound` plans round N+1 from `now` — the moment round N finalised — and
+**rebases** a round the commissioner had already appended rather than leaving its placeholder
+timestamps in place.
+**Alternatives:** chain from round N's `voting_closes_at`, which is what SPEC.md § Data model
+said; leave an appended round's own timestamps alone, on the grounds that the commissioner
+chose them.
+**Why:** the two differ by up to four days whenever round N closed early, and SPEC.md § Results
+is "the next round opens **immediately**". Chaining from the column would have a league that
+all voted on Tuesday waiting until Saturday for a round that has nothing left to wait for —
+the same mistake M5 corrected in the stored voting deadlines, where a template masquerading as
+a floor silently cancelled the early close. An appended round's timestamps are not a decision
+either: `appendRound` plans them from the end of the chain precisely because it does not know
+when the round before it will finish, and says so in its own comment.
+**SPEC.md is amended** rather than the code bent to it.
+**Cost:** a commissioner cannot schedule a specific opening date for a future round. Nothing
+offers that, and the prompt rebases the chain again anyway.
+
+### `castBallot` re-reads `rounds.status`, not the phase
+**Chosen:** inside its existing `FOR UPDATE` on the round row, `castBallot` refuses any round
+whose `status` is no longer `active`.
+**Alternatives:** derive the phase inside the transaction; leave the check to the route, as
+M7 did; rely on `round_results`' primary key to make a late ballot harmless.
+**Why:** this is the other end of the lock M7's pre-review asked for by name, and it closes
+the window that entry described. `status` rather than the phase is the whole point: a phase
+check here needs the clock, the league's time zone and the full derivation inside a database
+call, which is the layering `packages/core` exists to prevent. What a late ballot has to
+discover is not "what time is it" but "has this round already been decided", and that is a
+stored fact about a completed write.
+**The guarantee is now total:** the two transactions take the same row, so there are two
+orderings and no third. Either the ballot commits first and finalisation — which reads the
+votes inside the same lock — scores it, or finalisation commits first and the ballot is
+refused rather than written where nothing will ever count it.
+**Cost:** one more column on a query that was already running.
+
+### The score is stored; the arithmetic beside it is derived
+**Chosen:** `round_results` is the authority for every number a standing depends on, and the
+per-voter itemisation on the results page is computed from `votes` at read time.
+**Alternatives:** store the awards too, as a second table; recompute the score as well, since
+the inputs are immutable anyway.
+**Why:** SPEC.md § Data model is flat about it — "recomputing a finalised round is a bug" —
+and that is about the *score*, because the score is what a season total is built from and
+what a config change would silently rewrite. The itemisation is display: nobody's standing
+moves if it is rendered differently. Deriving it costs one query over rows that cannot change
+— a ballot is final when cast, and `castBallot` now refuses a closed round — so the two
+cannot drift.
+**It is still asserted rather than argued:** the results API test checks, for every member,
+that their awards sum to the `points_received` the frozen row holds. An argument in a comment
+is not a test.
+**Cost:** a results page does slightly more work than reading one table. A second table would
+have been a second thing to keep immutable.
+
+### `round_results` is immutable in the database, and only against UPDATE
+**Chosen:** a `round_results_is_immutable` trigger on `BEFORE UPDATE`, hand-added to migration
+0008 the way `votes_not_your_own_film` was to 0006.
+**Alternatives:** leave it to the application, since `finaliseRound` is the only writer;
+block DELETE as well, for symmetry.
+**Why:** "the only writer" is a fact about today. The hazard SPEC.md names is a *later*
+milestone rewriting a score — a scoring fix, a backfill, a "just this once" correction — and
+a comment is not what stops that. DELETE has to stay open because `round_id` cascades from
+`rounds`: blocking it would make a round undeletable and take league teardown and every test
+fixture with it. The write worth refusing is the one that changes a published score while
+leaving the row in place.
+**Cost:** a genuine correction would need a migration that drops the trigger, which is the
+right amount of friction.
+
+### One predicate for the reveal, not three
+**Chosen:** `submittersAreVisible` gates the lineup's names, the reactions **and** the results
+route. There is no `resultsArePublished`.
+**Alternatives:** a predicate per rule, which is the style the rest of `packages/core` uses.
+**Why:** they are not three rules, they are one instant — the completed write — and SPEC.md
+§ Results reveals all three in the same sentence. Three predicates are three places for them
+to disagree, and the disagreement would be a leak rather than a cosmetic bug: a results route
+that published a score while the lineup still hid who submitted the film hands over most of
+the mapping anyway.
+**Cost:** the name reads oddly at the results route's call site. A comment there says why.
+
+### `round-chain.ts`, extracted to break a cycle
+**Chosen:** which round is live, where the chain runs out to, and the insert that extends it
+moved out of `rounds.ts` into a module both it and `results.ts` import.
+**Alternatives:** put `finaliseRound` in `rounds.ts`; duplicate the live-round predicate in
+`results.ts`; inject finalisation into `resolveCurrentRound` as a callback.
+**Why:** the lazy trigger points from `rounds.ts` to `results.ts` and the next round points
+back, which is a cycle. ESM would probably tolerate it — both references are inside function
+bodies — but "probably tolerates" is not a property to build a package on. The pieces that
+moved are genuinely one subject rather than a bag of leftovers, and the live-round predicate
+in particular is the one M4 got wrong by taking the highest index; a second copy of it is a
+second chance to get it wrong.
+**Cost:** a reviewer following `resolveCurrentRound` now opens two files.
+
+### The league page reports the latest season, not the running one
+**Chosen:** `GET /api/leagues/:id` and the league page both read the league's most recent
+season, whether or not it is still running, and carry its `status` so a client can tell.
+**Alternatives:** report the running season, and null once it ends.
+**Why:** finalising the last round of a season *ends* that season in the same transaction, so
+"the running season" is null at exactly the moment somebody loads the page to see who won.
+A league between seasons would also show nothing of the one it just played, which is the
+opposite of what a leaderboard is for.
+**Cost:** a client that assumed `season` meant "running" has to read `status`. Nothing does;
+the setup panel keys off `currentRound`, which is still null between seasons.
+
+### The past-seasons archive is a route SPEC.md did not list
+**Chosen:** `GET /api/leagues/:id/seasons`, and a page at `/leagues/:id/seasons`.
+**Alternatives:** a `pastSeasons` field on `GET /api/leagues/:id`; no archive at all until
+there is a second season to look at.
+**Why:** PLAN.md M8 asks for the archive and an archive needs a read. On the league detail it
+would be a payload that grows by one table every few months, on the page every member loads
+most often, for something they look at twice a year. SPEC.md § API outline is **amended** —
+the alternative is a route that exists and is documented nowhere, which is how an API stops
+being the thing a mobile client can be written against.
+**Cost:** one more route to hold to the 404-not-403 rule, which it is, through the same
+`resolveRoster` everything else uses.
+
+### A finished round is read with the roster that played it, not the one that is active
+**Chosen:** `readScoringInput` lists **every** `league_members` row, departed included, and
+`buildResults` takes its display names from `profiles` over the ids that were actually
+scored.
+**Alternatives:** the active roster, which is what finalisation itself uses.
+**Why:** finalisation and reading are different questions. *Who played this round* is the
+active roster at the moment it closed, and that is what `round_results` records. *Who is in
+this round* when somebody reads it back months later includes anybody since kicked --
+`roundBreakdown` refuses a submission from a member it was not given, so the active roster
+turns every results page of every round that person played into a 500 the moment they are
+kicked. Their `league_members` row is kept for exactly this reason; the read is what needed
+to use it.
+**Cost:** one more row in a list that is never longer than five.
+
+### Ending a season reads the season before and after resolving the league
+**Chosen:** `POST /api/seasons/:id/end` reads the season row, resolves the league, reads it
+again, and treats "it ended in between" as success.
+**Alternatives:** read it once, afterwards, and infer from the current round.
+**Why:** resolving the league finalises a round whose voting has closed, and if that was the
+season's last planned round the season ends *inside that call*. The route then finds no
+running season — and answering "this season is not running" to the request that just ended
+it is a 409 for a success. SPEC.md § Edge cases puts this row under **allowed**.
+**Cost:** one extra read of one row. The alternative was a lie.
+
+### `endSeasonEarly` re-derives every live round's phase under its own lock
+**Chosen:** the transaction locks each `active` round, rebuilds its state and asks
+`canEndSeasonEarly` again before cancelling anything.
+**Alternatives:** trust the route's check, which is what shipped first.
+**Why:** the route's check ran in a different transaction. A third film arriving in between
+walks a round from `submitting` to `watching`, and SPEC.md § Short rounds is absolute that a
+round which has reached `watching` can never be cancelled — but a blanket
+`UPDATE ... WHERE status = 'active'` cancels it anyway. This is the same check-then-write
+hazard the milestone's whole lock contract was written for, so it gets the same answer: take
+the row, then decide.
+**Cost:** one query per live round inside the transaction, on a set that is almost always one.
+
+### The leaderboard shows the newest season that *has* a table
+**Chosen:** `latestStandings` walks seasons newest-first and returns the first with a
+finalised round.
+**Alternatives:** the latest season full stop, which is what shipped first.
+**Why:** a new season has no table until its first round finalises, three weeks in. Keying on
+the latest season blanks the leaderboard for all of it, so starting season 2 *hides* season
+1's final standings — the exact outcome the earlier decision to read the latest season rather
+than the running one was written to prevent. It only fixed the between-seasons gap.
+**And the archive link moved out from under it.** It lived inside `Leaderboard`, so the one
+case with no table was also the one case with no way to reach the archive.
+**Cost:** up to one query per season on a league page, for leagues with several. Bounded and
+tiny; a single query returning the newest season with results would be the fix if it ever is
+not.
+
 ## Things we got wrong
 
 ### Treated an applied migration as editable
@@ -1295,3 +1482,22 @@ two milestones and all still read as true. When a docstring describes a caller's
 either name the caller so a grep can check it, or write a test that makes the claim fail out
 loud — the fix here was both: `filmCacheIsStale` in core, and tests that pin the fresh path
 making no TMDB call and the stale path making one.
+
+### Wrote a season fixture that depended on an early close, and stalled on the quiet member
+**What happened:** M8's full-season test plays four rounds by submitting, balloting and then
+advancing the clock far enough for the round to close. The first version advanced 22 days —
+past the watching window but a long way short of the voting deadline — on the assumption that
+the ballots would close each round early. Round 3 has a member who deliberately *does not*
+vote, which is the case the round exists to cover, so nothing closed early, the round stayed
+in `voting`, and `playRound` then submitted round 4's films into round 3 and failed on a
+duplicate ballot.
+**How it was caught:** by the test failing loudly, which is luck of a kind — it failed on
+`castBallot` rather than on an assertion. Had the fixture skipped a member whose vote did not
+matter to the expected table, the season would have scored three rounds while claiming four
+and the hand-computed totals would simply have been wrong.
+**Fixed by:** advancing past the voting *deadline* every round, so the clock closes it whether
+or not everyone voted — with 26 fixed days rather than 25 local ones, because four rounds run
+the fixture past the March DST change, where 25 local days is an hour short of 25 × 24.
+**The rule:** a fixture that relies on an early close is a fixture that silently stops
+advancing the moment it models somebody disengaging — which is most of the interesting cases.
+Drive the deadline; let the early close be its own test.

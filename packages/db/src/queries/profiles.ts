@@ -1,10 +1,34 @@
-import { eq } from 'drizzle-orm'
+import { eq, inArray } from 'drizzle-orm'
 import type { Db } from '../client'
 import { profiles, type ProfileRow } from '../schema'
 
 export async function getProfile(db: Db, userId: string): Promise<ProfileRow | null> {
   const [row] = await db.select().from(profiles).where(eq(profiles.id, userId)).limit(1)
   return row ?? null
+}
+
+/**
+ * Display names for a set of ids, for the standings.
+ *
+ * The roster would usually answer this, and for a running season it does. A past
+ * season's leaderboard is the case it cannot: a member who has since been kicked keeps
+ * their `round_results` rows -- that is why their `league_members` row is kept too --
+ * but they are no longer an *active* member, and `getLeagueForMember` only returns
+ * those. A champion with no name on the archive page would be a worse bug than a
+ * query.
+ */
+export async function listDisplayNames(
+  db: Db,
+  userIds: readonly string[],
+): Promise<Map<string, string>> {
+  if (userIds.length === 0) return new Map()
+
+  const rows = await db
+    .select({ id: profiles.id, displayName: profiles.displayName })
+    .from(profiles)
+    .where(inArray(profiles.id, [...userIds]))
+
+  return new Map(rows.map((row) => [row.id, row.displayName]))
 }
 
 export interface EnsuredProfile {

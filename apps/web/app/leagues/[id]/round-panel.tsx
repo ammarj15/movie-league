@@ -3,7 +3,13 @@
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { useState } from 'react'
-import { addLocalDays, deadlineHourLocal, isAtDeadlineHour } from '@movie-league/core'
+import {
+  addLocalDays,
+  canEndSeasonEarly,
+  deadlineHourLocal,
+  isAtDeadlineHour,
+  type RoundPhase,
+} from '@movie-league/core'
 import { patch, post } from '@/lib/client/api'
 
 export interface RoundView {
@@ -97,6 +103,23 @@ export function RoundPanel({
 
   const addRound = () =>
     run(() => post(`/api/seasons/${seasonId}/rounds`, {}), 'Could not add a round.')
+
+  /**
+   * SPEC.md § Season lifecycle: ending a season early is allowed while the round is
+   * `scheduled`, `submitting` or `expired` -- that round is discarded -- and refused
+   * while it is `watching` or `voting`. The button is hidden rather than disabled in
+   * the two cases the API refuses: a control that cannot work is the lie M1 and M4
+   * both shipped, and the line below says what to do instead.
+   */
+  const endSeason = () =>
+    window.confirm(
+      'End the season now? Standings are published from the rounds that finished, and any round still open is discarded.',
+    ) && run(() => post(`/api/seasons/${seasonId}/end`, {}), 'Could not end the season.')
+
+  // Asked of core rather than restated here. CLAUDE.md: "no league logic in route
+  // handlers or components" -- and `canEndSeasonEarly` is exhaustive over `RoundPhase`
+  // while a hand-written pair of comparisons is one new phase away from being wrong.
+  const canEndSeason = canEndSeasonEarly(round.phase as RoundPhase) !== 'rejected'
 
   const deadline = deadlineFor(round.phase)
 
@@ -217,6 +240,22 @@ export function RoundPanel({
           >
             Add a round to the season
           </button>
+
+          {canEndSeason ? (
+            <button
+              type="button"
+              onClick={endSeason}
+              disabled={busy}
+              className="border-ink/20 min-h-12 rounded-lg border px-4 text-base font-medium disabled:opacity-50"
+            >
+              End the season now
+            </button>
+          ) : (
+            <p className="text-xs opacity-60">
+              A season cannot be ended while a round is being watched or voted on. Wait for it to
+              finish, or give it another week.
+            </p>
+          )}
         </div>
       )}
 

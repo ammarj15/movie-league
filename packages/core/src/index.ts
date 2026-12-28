@@ -92,6 +92,12 @@ export {
   type RoundTimingConfig,
 } from './round'
 export {
+  isDueForFinalisation,
+  seasonNeedsAnotherRound,
+  seasonOutcome,
+  type SeasonOutcome,
+} from './finalisation'
+export {
   ballotCost,
   canSubmitBallot,
   validateBallot,

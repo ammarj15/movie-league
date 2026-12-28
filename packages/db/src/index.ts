@@ -12,6 +12,7 @@ export {
   submissions,
   watches,
   votes,
+  roundResults,
   seasons,
   seasonStatus,
   type LeagueMemberRow,
@@ -20,6 +21,7 @@ export {
   type MemberStatus,
   type ProfileRow,
   type FilmRow,
+  type RoundResultRow,
   type RoundRow,
   type RoundStatus,
   type SeasonRow,
@@ -75,8 +77,22 @@ export {
   type CastBallotInput,
 } from './queries/votes'
 export {
+  endSeasonEarly,
+  finaliseRound,
+  listFinalisedRounds,
+  listRoundResults,
+  readScoringInput,
+  toFinalisedRound,
+  type FinalisedRoundResults,
+  type RoundScoringInput,
+  type Finalisation,
+  type FinaliseOutcome,
+} from './queries/results'
+export {
   commissionerLeave,
   countActiveMembers,
+  listActiveMemberIds,
+  listAllMemberIds,
   deleteLeague,
   getJoinTarget,
   joinLeague,
@@ -88,7 +104,9 @@ export {
 } from './queries/roster'
 export {
   getRunningSeason,
+  getSeason,
   getSeasonLeagueId,
+  listSeasons,
   isSeasonInProgress,
   SeasonError,
   startSeason,
@@ -109,7 +127,13 @@ export {
   type CurrentRound,
   type ExtendableDeadline,
 } from './queries/rounds'
-export { ensureProfile, getProfile, setDisplayName, type EnsuredProfile } from './queries/profiles'
+export {
+  ensureProfile,
+  getProfile,
+  listDisplayNames,
+  setDisplayName,
+  type EnsuredProfile,
+} from './queries/profiles'
 export {
   isConstraintViolation,
   inviteCodeUniqueConstraint,

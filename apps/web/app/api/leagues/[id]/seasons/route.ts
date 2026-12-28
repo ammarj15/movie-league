@@ -1,5 +1,5 @@
 import { validateLeagueName, validateSeasonSettings } from '@movie-league/core'
-import { SeasonError, startSeason } from '@movie-league/db'
+import { listSeasons, SeasonError, startSeason } from '@movie-league/db'
 import { getDb } from '@/lib/db'
 import { now } from '@/lib/clock'
 import {
@@ -11,10 +11,53 @@ import {
   readJsonBody,
   stringField,
 } from '@/lib/api/respond'
+import { ok } from '@/lib/api/respond'
+import { resolveRoster } from '@/lib/api/roster'
 import { resolveSeason, serialiseCurrentRound, serialiseSeason } from '@/lib/api/seasons'
+import { buildStandings } from '@/lib/api/standings'
 
 interface Context {
   params: Promise<{ id: string }>
+}
+
+/**
+ * Every season this league has played, newest first, each with its final table.
+ *
+ * **Not in SPEC.md § API outline**, which lists only the POST below. PLAN.md M8 asks
+ * for a "past-seasons archive" and an archive needs a read, so SPEC.md is amended
+ * rather than the route being smuggled in. It sits here rather than as a field on
+ * `GET /api/leagues/:id` because the league page wants one table and this grows by one
+ * every few months.
+ *
+ * Nothing is withheld that is not withheld elsewhere: a finalised round's results are
+ * public to the league the moment they are written, and `buildStandings` reads nothing
+ * but `round_results`. A non-member gets 404 from `resolveRoster`, as everywhere.
+ */
+export async function GET(_request: Request, context: Context): Promise<Response> {
+  const { id } = await context.params
+
+  const resolved = await resolveRoster(id)
+  if (!resolved.ok) return resolved.response
+
+  // Resolved for its side effect: this is a read that needs results, so it finalises a
+  // round whose voting has closed before the tables below are built. Without it the
+  // archive can show a season one round staler than the league page does, which is
+  // precisely the "every read of a closed round finalises it" claim failing quietly.
+  await resolveSeason(id)
+
+  const db = getDb()
+  const seasons = await listSeasons(db, id)
+
+  return ok({
+    seasons: await Promise.all(
+      seasons.map(async (season) => ({
+        ...serialiseSeason(season),
+        endedAt: season.endedAt === null ? null : season.endedAt.toISOString(),
+        championIds: season.championIds,
+        standings: await buildStandings(db, season),
+      })),
+    ),
+  })
 }
 
 /**

@@ -16,6 +16,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { asUser, atTime, getRequest, jsonRequest, params, read, state } from '../support/state'
 import { createTestDb, type TestDb } from '@movie-league/db/testing'
+import { buildLineup } from '@/lib/api/watching'
 import {
   appendRound,
   cacheFilm,
@@ -316,20 +317,38 @@ describe('the raw JSON of every round response', () => {
     expect(raw).not.toContain('Grace')
   })
 
-  it('still carries neither while voting is over and nothing is finalised', async () => {
-    // `awaiting_finalisation` is the window between the voting deadline and the write.
-    // Finalisation is lazy, so it can last as long as it takes the next request to
-    // arrive -- and a reveal keyed on "voting is over" would be open all of it.
+  it('redacts the window between the voting deadline and the write', async () => {
+    // `awaiting_finalisation` is that window, and through M7 this test observed it
+    // over the route. It no longer can: M8 made every read of a closed round finalise
+    // it first -- SPEC.md § "Finalisation is lazy and idempotent" -- so the request
+    // that would show a member this phase is the request that ends it. The window is
+    // still real in the database, between a ballot committing and the next request.
+    //
+    // So the redaction is asserted against the builder that owns it, with the phase
+    // handed in. That is strictly more than the old version proved: it pins the rule
+    // for a phase no route can now produce, which is exactly the kind of rule that
+    // rots.
     const ids = await fillTheRound()
     await markWatched(grace, ids.heat, 'the diner scene alone')
 
-    atTime(afterVoting)
-    const { round, raw } = await roundFor(ada)
+    const lineup = await buildLineup(harness.db, roundId, 'awaiting_finalisation', ada)
 
-    expect(round.phase).toBe('awaiting_finalisation')
-    expect(round.lineup?.every((entry) => entry.submittedBy === null)).toBe(true)
-    expect(raw).not.toContain('the diner scene alone')
-    expect(raw).not.toContain('Grace')
+    expect(lineup?.every((entry) => entry.submittedBy === null)).toBe(true)
+    expect(lineup?.every((entry) => entry.reactions === null)).toBe(true)
+    expect(JSON.stringify(lineup)).not.toContain('the diner scene alone')
+    expect(JSON.stringify(lineup)).not.toContain('Grace')
+    expect(lineup?.find((entry) => entry.submissionId === ids.heat)).toBeDefined()
+  })
+
+  it('finalises the round instead of showing anyone that window', async () => {
+    // The other half of the same change, and the behaviour SPEC.md § Results asks for
+    // in its first two lines: "Voting closes. The round finalises."
+    await fillTheRound()
+
+    atTime(afterVoting)
+    const { round } = await roundFor(ada)
+
+    expect(round.phase).toBe('finalised')
   })
 })
 
