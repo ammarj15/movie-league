@@ -63,7 +63,15 @@ describe('planning a round from the duration template', () => {
     // submission deadline and therefore always at the deadline hour.
     const times = planRound(new Date('2027-07-04T15:00:00Z'), ny)
     const schedule = effectiveDeadlines(
-      { status: 'active', prompt: 'p', timeZone: ny, times, submittedAt: [], activeMembers: 5 },
+      {
+        status: 'active',
+        prompt: 'p',
+        timeZone: ny,
+        times,
+        submittedAt: [],
+        activeMembers: 5,
+        ballotsCast: 0,
+      },
       times.opensAt,
     )
 
@@ -144,6 +152,9 @@ describe('a six-round season, driven by a fake clock', () => {
     // and a league that closed early would never reach the deadlines being asserted.
     // The early close has its own tests in round.test.ts.
     activeMembers: 5,
+    // And nobody has voted, for the same reason: a round whose ballots were all in
+    // would skip the voting window this test walks through.
+    ballotsCast: 0,
   })
 
   it('walks scheduled -> submitting -> watching -> voting -> awaiting, six times', () => {

@@ -27,6 +27,7 @@ import {
 } from '../errors'
 import { leagues, rounds, seasons, submissions, type RoundRow, type SeasonRow } from '../schema'
 import { countActiveMembers } from './roster'
+import { countBallotedVoters } from './votes'
 
 export class RoundError extends Error {
   override readonly name = 'RoundError'
@@ -82,11 +83,13 @@ const stateOf = (
   timeZone: string,
   submittedAt: readonly Date[],
   activeMembers: number,
+  ballotsCast: number,
 ): RoundState => ({
   status: round.status,
   prompt: round.prompt,
   timeZone,
   activeMembers,
+  ballotsCast,
   times: {
     opensAt: round.opensAt,
     submissionClosesAt: round.submissionClosesAt,
@@ -132,7 +135,11 @@ export async function resolveCurrentRound(
   // done". It is a row the database already holds, so the derivation stays pure.
   const activeMembers = await countActiveMembers(db, leagueId)
   const submittedAt = await getSubmissionTimes(db, round.id)
-  const state = stateOf(round, timeZone, submittedAt, activeMembers)
+  // And the ballots, for the other half of the same rule: `voting` ends the moment
+  // every eligible voter has balloted. Another row the database already holds, so the
+  // derivation stays pure.
+  const ballotsCast = await countBallotedVoters(db, round.id)
+  const state = stateOf(round, timeZone, submittedAt, activeMembers, ballotsCast)
   const phase = roundPhase(state, now)
 
   if (phase !== 'expired') {
@@ -152,7 +159,8 @@ export async function resolveCurrentRound(
   // written now. It carries no prompt -- SPEC.md: "The replacement round needs its own
   // prompt" -- which means it derives as `scheduled` and cannot itself expire.
   const replacement = await materialiseReplacement(db, season.id, round, timeZone, now)
-  const replacementState = stateOf(replacement, timeZone, [], activeMembers)
+  // A round that has just been written holds no films and no ballots.
+  const replacementState = stateOf(replacement, timeZone, [], activeMembers, 0)
 
   return {
     season,
@@ -259,6 +267,10 @@ async function chainEnd(
     timeZone,
     await getSubmissionTimes(db, last.id),
     await countActiveMembers(db, season.leagueId),
+    // Zero, and not read: only `votingCloses` is wanted here, and ballots move no
+    // deadline. What ends early when they are all in is the phase, never the clock --
+    // `effectiveDeadlines` does not take `ballotsCast` as an input at all.
+    0,
   )
 
   return effectiveDeadlines(state, now).votingCloses

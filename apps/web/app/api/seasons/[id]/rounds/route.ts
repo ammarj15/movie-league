@@ -69,6 +69,7 @@ export async function POST(request: Request, context: Context): Promise<Response
       // roster size is the league's -- which is what the early close will compare
       // against once it does start taking films.
       activeMembers: league.memberCount,
+      ballotsCast: 0,
     }
 
     return created({
@@ -83,8 +84,10 @@ export async function POST(request: Request, context: Context): Promise<Response
           mySubmission: null,
           // An appended round is `scheduled` and holds no films at all. `null` is
           // right here rather than `undefined`: this IS a round response, and the
-          // lineup really is being withheld because the phase withholds it.
+          // lineup really is being withheld because the phase withholds it. The
+          // ballot is null for the same reason -- there is nothing to rank yet.
           lineup: null,
+          ballot: null,
         },
       ),
     })

@@ -857,12 +857,127 @@ not exactly what drizzle-kit generated.
 reading of "voting closes, the round finalises".
 **Why:** those are two instants, not one. Finalisation is lazy — SPEC.md § "Phase is derived"
 makes it the first request that needs results, or the tick — so `awaiting_finalisation` lasts
-as long as it takes somebody to load a page, which could be days. A ballot can still be cast
-in that window, and a reveal keyed on the clock rather than on the completed write would be
-open for all of it. Keying on `status = 'finalised'` means the reveal and the frozen scores
+as long as it takes somebody to load a page, which could be days, and a reveal keyed on the
+clock rather than on the completed write would be open for all of it.
+**M7 corrects one sentence of this.** It said "a ballot can still be cast in that window",
+which is not true and was never meant to be: `canSubmitBallot` admits `voting` and nothing
+else, because a ballot arriving after the deadline would be scored or not depending on who
+happened to load a page first. The window is still real and still long; what is in it is
+*nothing*, which is a better argument for keying the reveal on the write rather than a worse
+one. Keying on `status = 'finalised'` means the reveal and the frozen scores
 happen in the same transaction, which is the only pairing that cannot be raced.
 **Cost:** none visible to a member: the request that would show them the reveal is the request
 that triggers finalisation, from M8 on.
+
+### A ballot carries explicit ranks, not array order
+**Chosen:** `PUT /api/rounds/:id/ballot` takes `{ranking: [{submissionId, rank}]}`, and the
+ranks are what the ballot means. The array order is not read.
+**Alternatives:** a bare list of submission ids, best first, with the position as the rank --
+which is what `scoreRound` takes internally and is the obvious shape for a drag-and-drop list
+to produce.
+**Why:** SPEC.md § Edge cases requires "a ballot submitted with non-contiguous ranks" to be
+**rejected at the API**. A bare list cannot express one. The rule would have been unreachable,
+untestable, and quietly deleted by the shape of the endpoint -- and the reason it exists is
+real: scoring awards `E - rank + 1`, so {1, 3} could mean "second place left empty" or "two
+films ranked", and the two readings give different scores. The API that can be sent a bad
+ballot is the API that can refuse one.
+**And it is refused rather than repaired.** Renumbering {1,3} to {1,2} is choosing one of two
+readings on a member's behalf, for a decision they cannot take back.
+**Cost:** the client sends `index + 1` for every row, which is a map it would not otherwise
+need, and `validateBallot` sorts by rank rather than trusting the array. Both are three lines.
+
+### An empty ballot is refused
+**Chosen:** a ballot must rank at least one film. `validateBallot` refuses `ranked_nothing`,
+the route answers 400, and `castBallot` refuses it again before the transaction opens.
+**Alternatives:** accept it and store nothing; accept it and store a marker row; add a
+`ballots` table whose rows exist independently of the ranks.
+**Why:** an empty ballot writes no `votes` rows, so nothing can tell it from never having
+voted -- and "every eligible voter has balloted" is the condition `voting` ends on. A member
+pressing submit on an empty ranking would believe they were finished and the round would go on
+waiting for them, possibly to the deadline. It also buys them nothing: SPEC.md § Scoring puts
+"submitted but ranked nothing" at 0, which is what never voting already scores, with the same
+`films_skipped = E` and the same point to every other film.
+**The alternatives are worse.** A marker row needs a nullable `submission_id` and a rank that
+means nothing, and every query that reads a ballot has to remember to exclude it. A `ballots`
+table is a second source of truth for "has this member voted" that can disagree with the rows
+it is meant to summarise.
+**Cost:** a member who genuinely wants to rank nothing has to not vote, which looks identical
+and scores identically. The refusal says so in as many words.
+
+### `voting`'s early close is derived in M7, and materialised in M8
+**Chosen:** `roundPhase` takes `ballotsCast` and returns `awaiting_finalisation` the moment
+every eligible voter has balloted. Writing `round_results` and opening the next round stays in
+M8.
+**Alternatives:** PLAN.md put the whole thing in M8, on the grounds that the early close *is*
+a finalisation and the last ballot and the scheduler tick are the same lazy path.
+**Why:** those are two different things and only one of them is a write. The phase is a pure
+function of rows the database already holds, and if it is not true the instant the last ballot
+lands, the round sits in `voting` with nothing left to wait for -- which is not merely untidy:
+`canRecordWatch` is true in `voting`, so reactions would stay editable against ballots that
+can never change. `watch.ts` already carried a comment promising they would not. M8 is still
+the milestone that materialises; it just no longer has to decide.
+**Cost:** one extra `countBallotedVoters` per round read, on an index that exists for it.
+
+### `votes` has no `created_at`
+**Chosen:** five columns, none of them a timestamp.
+**Alternatives:** stamp each row, as `submissions` and `watches` are.
+**Why:** `submissions.created_at` is load-bearing -- the auto-extension keys on when the THIRD
+film arrived and the watching window is measured from the LAST -- and `watches.created_at` is
+when a member actually saw a film, which results night reads. Nothing is measured from when a
+ballot arrived. The early close needs a count, not an instant, and finalisation records its own
+`finalised_at` on `round_results`. A column nothing reads is a column a later milestone will
+read for the wrong reason: the obvious wrong reason here is chaining round N+1's `opens_at`
+from "when the last ballot landed" rather than from the finalisation that actually opened it.
+**Cost:** no audit trail of when a ballot was cast. Accepted: the ballot's content is already
+immutable, so there is nothing to audit against.
+
+### The ranking UI is a pointer drag AND a pair of arrows
+**Chosen:** every row in the ballot can be dragged by its handle or moved by its up/down
+buttons. The drag is built on **pointer** events; the buttons are always visible.
+**Alternatives:** HTML5 drag-and-drop, which is what "drags" in SPEC.md § Vote suggests; a
+drag-only UI with the buttons as a fallback behind a preference; buttons alone.
+**Why:** HTML5 drag-and-drop does not fire on touch at all, and this is a phone-first app --
+SPEC.md's wording was a mouse idiom rather than a requirement, and is amended. Pointer events
+cover touch, pen and mouse in one code path. The buttons are not a fallback for a broken drag:
+they are what a keyboard and a screen reader have, and a ranking that can only be made by
+dragging cannot be made by either. `touch-action: none` on the handle is what stops the
+browser taking the first vertical pixel as a scroll.
+**Cost:** two controls doing one job, and a row that is taller than a drag-only row would be.
+**This entry first said the title truncates and that this was the right thing to give up.** It
+was not, and the live run proved it within the hour: a handle, a number and three 40px controls
+leave about 115px at 375px, which renders *Dr. Strangelove or: How I Learned to Stop Worrying
+and Love the Bomb* as "Dr. Stran…". A ballot whose rows cannot be told apart is not a ballot,
+and the thing actually being traded was never the title -- it was vertical space. The controls
+take their own line and the title takes the width.
+
+### The skip cost is read from config, and repeated in the confirmation
+**Chosen:** the ballot renders `skipped x skipPenalty` from `@movie-league/core`, and the
+confirmation step says the number again before the final button.
+**Alternatives:** a static "2 points per skip" sentence; no confirmation.
+**Why:** SPEC.md § Vote step 3 is the only place in this app where a warning is load-bearing
+rather than polite -- the ballot cannot be revised, so the cost is the last thing a member sees
+before a decision they cannot take back. A sentence with a literal 2 in it is a sentence that
+survives a config change and starts lying; `ballot.test.ts` pins the shown cost against what
+`scoreRound` actually subtracts, because a warning that under-states the cost is worse than no
+warning.
+**Cost:** one extra tap to submit.
+
+### M8 must take the same row lock `castBallot` takes
+**Chosen:** recorded here rather than built, because M8 owns the other half.
+**The hazard:** the ballot route checks `canSubmitBallot(phase)` and `castBallot` does not
+re-check the phase inside its transaction, so a ballot can commit microseconds after
+`votingCloses` -- or after the last ballot has already closed the round. Today nothing reads
+the votes, so the window is harmless. The moment M8 writes `round_results`, a ballot landing
+inside that window is a score computed from rows that changed under it.
+**What closes it:** `castBallot` already takes `FOR UPDATE` on the **round** row, which is the
+right row to have taken. If M8's finalisation locks the same row before it reads any vote, the
+two serialise and the race cannot happen: either the ballot commits first and is scored, or
+finalisation commits first and the ballot's own re-read sees `finalised` and refuses. If M8
+locks anything else -- or nothing -- the lock here buys only the one-ballot-per-voter rule it
+was added for.
+**Why not now:** adding a phase check inside the transaction would need the clock and the whole
+derivation inside a database call, which is exactly the layering `packages/core` exists to
+prevent. The lock is the right mechanism; it needs its other end. Found by M7's pre-review.
 
 ## Things we got wrong
 

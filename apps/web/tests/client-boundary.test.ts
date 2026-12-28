@@ -130,7 +130,7 @@ describe('the client boundary', () => {
     expect(readers.map((path) => path.replace(/^.*\/apps\/web\//u, ''))).toEqual(['lib/env.ts'])
   })
 
-  it('reads the two revealing queries in exactly one place', () => {
+  it('reads the revealing queries in exactly one place each', () => {
     // Not a client-boundary rule, but the same shape of rule and the same walker.
     //
     // `listRoundSubmitters` and `listRoundWatches` are the only two queries in the
@@ -141,14 +141,23 @@ describe('the client boundary', () => {
     // layer" lets a Server Component call that package directly -- so one future page
     // importing either is an unredacted reveal, with no type error and no test
     // failure. This is what makes the comment on those functions enforceable.
-    for (const query of ['listRoundSubmitters', 'listRoundWatches']) {
+    //
+    // `listSubmissionOwners` joined them in M7. It is the film-to-member mapping with
+    // nothing else attached -- the most concentrated form of rule 2's secret in the
+    // codebase -- and `validateBallot` is the only thing that needs it, to answer "is
+    // this your own film" with a refusal code.
+    const onlyIn: Record<string, string> = {
+      listRoundSubmitters: 'lib/api/watching.ts',
+      listRoundWatches: 'lib/api/watching.ts',
+      listSubmissionOwners: 'lib/api/voting.ts',
+    }
+
+    for (const [query, module] of Object.entries(onlyIn)) {
       const readers = files
         .filter((path) => new RegExp(`\\b${query}\\b`, 'u').test(read(path)))
         .map((path) => path.replace(/^.*\/apps\/web\//u, ''))
 
-      expect(readers, `${query} must be reached only through buildLineup`).toEqual([
-        'lib/api/watching.ts',
-      ])
+      expect(readers, `${query} must be reached only through ${module}`).toEqual([module])
     }
   })
 

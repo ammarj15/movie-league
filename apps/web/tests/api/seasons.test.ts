@@ -589,14 +589,17 @@ describe('the serialised round', () => {
     // which name nobody. M6 added `lineup`, which is null at this phase and is the
     // one field that can ever carry another member's name -- only once the round has
     // finalised, which `tests/api/watches.test.ts` asserts on the raw JSON from both
-    // sides. There is still no `userId` anywhere in this shape, and SPEC.md
-    // § Visibility rule 2 says there must not be until the round finalises.
+    // sides. M7 added `ballot`, which carries the CALLER's own ranking and two counts,
+    // and is null at this phase. There is still no `userId` anywhere in this shape,
+    // and SPEC.md § Visibility rule 2 says there must not be until the round
+    // finalises.
     const round = await openRoundOne()
     asUser(grace)
 
     const { body } = await read(await roundRoute(getRequest(), params({ id: round.id })))
     expect(Object.keys((body as { round: RoundRow }).round).sort()).toEqual([
       'activeMembers',
+      'ballot',
       'expiresAt',
       'extensionIndex',
       'id',

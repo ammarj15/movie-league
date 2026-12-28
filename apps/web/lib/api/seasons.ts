@@ -10,12 +10,14 @@
 import {
   effectiveDeadlines,
   latest,
+  lineupIsVisible,
   roundPhase,
   type RoundPhase,
   type RoundSchedule,
 } from '@movie-league/core'
 import {
   countActiveMembers,
+  countBallotedVoters,
   getLeagueForMember,
   getMySubmission,
   getRoundWithLeague,
@@ -30,6 +32,7 @@ import {
 } from '@movie-league/db'
 import { serialiseFilm } from '@/lib/api/films'
 import { buildLineup, type LineupFilm } from '@/lib/api/watching'
+import { buildBallotFacts, type BallotFacts } from '@/lib/api/voting'
 import { getDb } from '@/lib/db'
 import { now } from '@/lib/clock'
 import { isUuid, notFound, unauthorized } from '@/lib/api/respond'
@@ -61,6 +64,16 @@ export interface RoundViewerFacts {
    * this shape would be a second copy of them.
    */
   readonly lineup: readonly LineupFilm[] | null | undefined
+  /**
+   * The caller's own ballot and how far voting has got, on the same three-state
+   * convention as `lineup`: `null` is "no ballot to speak of yet", and `undefined`
+   * drops the key for a projection that does not carry one.
+   *
+   * It is absent from the league page's round summary for the same reason the lineup
+   * is -- the panel links to the round, which is where voting happens -- rather than
+   * because any of it is sensitive. Nothing in it names another member.
+   */
+  readonly ballot: BallotFacts | null | undefined
 }
 
 /**
@@ -124,6 +137,7 @@ export const serialiseRound = (
   // Spread rather than assigned, so `undefined` omits the key instead of serialising
   // to the same `null` that means "redacted".
   ...(viewer.lineup === undefined ? {} : { lineup: viewer.lineup }),
+  ...(viewer.ballot === undefined ? {} : { ballot: viewer.ballot }),
 })
 
 /**
@@ -144,6 +158,7 @@ export const serialiseCurrentRound = (
     activeMembers: current.activeMembers,
     mySubmission,
     lineup: undefined,
+    ballot: undefined,
   })
 
 export const serialiseSeason = (season: SeasonRow) => ({
@@ -240,6 +255,10 @@ export async function readRoundForMember(
 
   const submittedAt = await getSubmissionTimes(db, found.round.id)
   const activeMembers = await countActiveMembers(db, found.leagueId)
+  // The other early close: `voting` ends the moment every eligible voter has balloted.
+  // Read here rather than inside the phase function because the phase stays pure -- it
+  // is handed the rows, it does not go looking for them.
+  const ballotsCast = await countBallotedVoters(db, found.round.id)
   const state = {
     status: found.round.status,
     prompt: found.round.prompt,
@@ -247,12 +266,17 @@ export async function readRoundForMember(
     times: found.round,
     submittedAt,
     activeMembers,
+    ballotsCast,
   }
 
   // Derived once and reused. The lineup's visibility is a function of the phase, so
   // deriving it a second time for `buildLineup` would be two answers to one question
   // with a deadline potentially in between them.
   const phase = roundPhase(state, instant)
+
+  // Read once: it is the caller's own pick, and whether they have one is also what
+  // makes them an eligible voter.
+  const mySubmission = await getMySubmission(db, found.round.id, userId)
 
   return {
     league,
@@ -263,8 +287,20 @@ export async function readRoundForMember(
     viewer: {
       submissionCount: submittedAt.length,
       activeMembers,
-      mySubmission: await getMySubmission(db, found.round.id, userId),
+      mySubmission,
       lineup: await buildLineup(db, found.round.id, phase, userId),
+      // Keyed on the same predicate the lineup is, and deliberately not on
+      // `canSubmitBallot`: a member looking at a finished round should still see what
+      // they ranked, and one in `watching` should see how many films they will have to
+      // place. Both are facts about themselves.
+      ballot: await buildBallotFacts(
+        db,
+        found.round.id,
+        userId,
+        submittedAt.length,
+        mySubmission !== null,
+        lineupIsVisible(phase),
+      ),
     },
     now: instant,
   }

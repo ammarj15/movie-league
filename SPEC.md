@@ -102,14 +102,23 @@ a conservation check (points awarded must equal points received).
    server accepts.
 
 ### Vote
-1. Voting opens. Member drags their watched films into rank order.
-2. Films they never marked watched can still be ranked — doing so prompts for the reaction inline.
+1. Voting opens. Member puts the films into rank order — by **dragging** a row, or by its
+   **up/down arrows**. Both, not either: the drag is built on pointer events so it works by
+   touch, and the arrows are what a keyboard and a screen reader have. M7 added the arrows;
+   this document said "drags" alone, which is a mouse idiom.
+2. Films they never marked watched can still be ranked — doing so prompts for the reaction
+   inline. It **prompts**; it does not block, and a ballot can be submitted without one.
 3. Films left unranked are **skips**, and the member is shown the exact cost before submitting.
 4. **A ballot is final the moment it is submitted.** There is no editing it afterwards, which
    is what makes "everyone has voted" a question with an answer — see
    [Early advancement](#a-phase-ends-when-its-work-is-done). It is also why step 3 is not a
    courtesy: the skip cost is the last thing a member sees before a decision they cannot take
    back, so it has to be in front of them, not in a help page.
+5. **A ballot must rank at least one film.** An empty one is rejected rather than stored. It
+   would write no `votes` rows, so it is indistinguishable from never having voted — and
+   "every eligible voter has balloted" is the condition the round ends on. It also buys the
+   member nothing: § Scoring puts "submitted but ranked nothing" at 0, which is exactly what
+   never voting already scores. Added in M7; see DECISIONS.md.
 
 ### Results
 1. Voting closes. The round finalises.
@@ -285,6 +294,14 @@ work is done" have to stay separate ideas.
 **It beats a manual extension**, deliberately. If a commissioner extended a stuck round and
 the missing ballot then arrives, the round ends — the extension existed to buy time for work
 that has now happened.
+
+**The voting half is derived in M7 and materialised in M8**, and the order matters. The phase
+has to become `awaiting finalisation` the moment the last ballot lands, with no write of any
+kind — otherwise the round sits in `voting` with nothing left to wait for, and reactions stay
+editable against ballots that can never change. Writing `round_results` and opening the next
+round is finalisation, which is lazy and belongs to M8. The input the derivation takes is a
+**count** of distinct voters, not timestamps: nothing downstream of voting is measured from
+the last ballot, which is why `votes` carries no `created_at`.
 
 **It is monotone, like everything else here.** Once the condition holds it cannot stop
 holding: the roster is locked for the season, a submission cannot be withdrawn once the round
@@ -823,13 +840,33 @@ watches             id, round_id, user_id, submission_id, reaction (text), creat
                     -- would render it as talking to yourself. See DECISIONS.md. M6.
 
 votes               id, round_id, voter_id, submission_id, rank (int)
-                    UNIQUE (round_id, voter_id, submission_id)
-                    UNIQUE (round_id, voter_id, rank)
+                    UNIQUE (round_id, voter_id, submission_id)  -- votes_one_place_per_film
+                    UNIQUE (round_id, voter_id, rank)           -- votes_one_film_per_place
+                    CHECK  rank >= 1
                     CHECK  voter_id <> submission.user_id   -- enforced in core + trigger
+                    FOREIGN KEY (submission_id, round_id)
+                      REFERENCES submissions (id, round_id) ON DELETE CASCADE
                     -- Ranks MUST be contiguous 1..k with no gaps. A ballot of {1,3} is
                     -- rejected at the API, not silently scored. Scoring awards
                     -- (E − rank + 1) points, so a gap would otherwise be ambiguous:
                     -- it could mean "second place left empty" or "two films ranked".
+                    -- Contiguity is a property of the ballot as a whole and cannot be a
+                    -- row constraint; the CHECK above is only the floor.
+                    -- The own-film rule is a TRIGGER (`votes_not_your_own_film`), because
+                    -- the two columns live in different tables and a CHECK cannot see
+                    -- past its own row. M7.
+                    -- There is NO `created_at`, and no update: a ballot is written once,
+                    -- in one transaction, and never touched again. Nothing is measured
+                    -- from when a ballot arrived -- the watching window is measured from
+                    -- the last FILM, and finalisation records its own `finalised_at`.
+                    -- Finality is also structural: every valid ballot ranks at least one
+                    -- film and its ranks start at 1, so a second ballot always carries a
+                    -- rank-1 row and always collides with votes_one_film_per_place. The
+                    -- API takes a row lock on the round anyway, to turn that collision
+                    -- into a refusal rather than a 500. M7.
+                    -- The composite foreign key is the one `watches` has, for the same
+                    -- reason: without it `round_id` here is an unchecked claim, and a
+                    -- ballot cast in one round could be counted in another.
 
 round_results       round_id, user_id, points_received, films_skipped, penalty,
                     score, is_round_winner, finalised_at
@@ -944,6 +981,14 @@ GET    /api/rounds/:id/films/:tmdbId/providers?region=
                                       answer for a film whose presence is still hidden.
 PUT    /api/rounds/:id/ballot         submit my ranking. FINAL -- a second call is rejected,
                                       not an update. Closes the round if it is the last one.
+                                      Body is {ranking: [{submissionId, rank}]} -- EXPLICIT
+                                      places, not array order, because "a ballot of {1,3} is
+                                      rejected at the API" is a rule a bare list of ids
+                                      cannot express. 403 on your own film and on a member
+                                      who never submitted; 404 -- not 400 -- for a
+                                      submission that is not in this round, as the watch
+                                      route does; 400 on a duplicate, a gap, or a ballot
+                                      that ranks nothing.
 GET    /api/rounds/:id/results        403 until finalised
 
 POST   /api/internal/tick             scheduler: advance rounds, send mail (bearer secret)
@@ -965,7 +1010,9 @@ These are **tested**, not merely intended. See PLAN.md milestone verification.
    simulation showed a player who can identify the leader's film and rank it last lifts their
    title chances from 29.4% to 36.1%. Hiding submitters is what makes that attack impossible.
 3. **Reactions are hidden until finalised**, for the same reason.
-4. **Ballots are private to their author until the round finalises.** After finalisation,
+4. **Ballots are private to their author until the round finalises.** How many ballots are
+   in is not: a count names nobody, exactly as the "2 of 3 films in" counter does during
+   `submitting`, and a round ending early is public by definition. After finalisation,
    results show the per-voter breakdown (`B:4 + C:4 + D:3 + E:2 = 13`). Since submitters are
    revealed at the same moment, this means **every member can reconstruct every other
    member's full ranking once the round closes** — you will know who ranked your film last.
@@ -1042,6 +1089,8 @@ row: a round extending again, the daily nudge for a missing prompt, and — easy
 | Member participates but skips heavily | Score can reach 0, tying a no-show. Intended — see worked example E. |
 | Round N+1 has no prompt when N finalises | Season stalls in `scheduled`; commissioner emailed daily until a prompt is set. |
 | Ballot submitted with non-contiguous ranks | Rejected at the API. Ranks must be 1..k with no gaps. |
+| Ballot submitted ranking nothing at all | Rejected. It would write no rows and so be indistinguishable from never voting, which is the condition the round ends on — and it scores the same 0 either way. |
+| Member ranks a film, then wants to say something about it | The inline prompt writes through the same watch route; the ballot does not wait for it. |
 | Commissioner tries to end a season mid-round | Rejected while `watching` or `voting`. Allowed while `scheduled`, `submitting` or `expired` (that round is discarded), and while `awaiting finalisation` (that round is finalised first and counts). |
 | Commissioner tries to pull a deadline earlier | Rejected. Deadlines only ever move later. |
 | Round extends, eating the watch window | Can't happen: watching and voting deadlines are derived from the effective submission close, so the whole chain shifts together. |

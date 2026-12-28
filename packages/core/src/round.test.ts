@@ -12,11 +12,12 @@ import {
 
 /**
  * SPEC.md § "Phase is derived, not stored". Everything here is a pure function of
- * `(prompt presence, stored deadlines, submissions ordered by created_at, active roster
- * size, now)` -- there is no scheduler in this file and there does not need to be one,
- * which is the property the whole design exists to buy. The roster size joined the list
- * in M5, when a phase first gained a way to end early; it is a row the database already
- * holds, so nothing here became a scheduler's decision.
+ * `(prompt presence, stored deadlines, submissions ordered by created_at, ballots,
+ * active roster size, now)` -- there is no scheduler in this file and there does not
+ * need to be one, which is the property the whole design exists to buy. The roster size
+ * joined the list in M5 and the ballots in M7, when each phase gained a way to end
+ * early; both are rows the database already holds, so nothing here became a
+ * scheduler's decision.
  *
  * The fixture is a New York league whose round 1 opens 2027-01-04 10:00 local. January
  * is deliberate: the arithmetic here is about extensions and phases, and a DST boundary
@@ -60,6 +61,7 @@ const round = (overrides: Partial<RoundState> = {}): RoundState => ({
   times,
   submittedAt: [],
   activeMembers: 5,
+  ballotsCast: 0,
   ...overrides,
 })
 
@@ -510,6 +512,119 @@ describe('a phase that ends when its work is done', () => {
       expect(effectiveDeadlines(lagging, at(iso))).toEqual(effectiveDeadlines(ticked, at(iso)))
       expect(roundPhase(lagging, at(iso))).toBe(roundPhase(ticked, at(iso)))
     }
+  })
+})
+
+describe('voting ending when every ballot is in', () => {
+  /**
+   * The second half of SPEC.md § "A phase ends when its work is done": `voting` ends
+   * the moment every eligible voter has balloted, and the round moves to
+   * `awaiting finalisation`.
+   *
+   * What M7 adds is the **derivation**. Writing `round_results` and opening the next
+   * round is M8's finalisation, and it is lazy -- so the phase has to be true before
+   * anything is materialised, or the round would sit in `voting` with nothing left to
+   * wait for and reactions still editable against ballots that can never change.
+   */
+  const allIn = [at('2027-01-05T12:00:00Z'), at('2027-01-05T18:00:00Z'), at('2027-01-06T09:00:00Z')]
+  const threeMember = (ballotsCast: number) =>
+    round({ activeMembers: 3, submittedAt: allIn, ballotsCast })
+
+  /** The chain for that round: voting opens 2027-01-27 and closes 2027-01-31, both 09:00Z. */
+  const whileVoting = at('2027-01-28T00:00:00Z')
+
+  it('waits while a ballot is still outstanding', () => {
+    expect(roundPhase(threeMember(0), whileVoting)).toBe('voting')
+    expect(roundPhase(threeMember(2), whileVoting)).toBe('voting')
+  })
+
+  it('ends the moment the last ballot lands', () => {
+    expect(roundPhase(threeMember(3), whileVoting)).toBe('awaiting_finalisation')
+  })
+
+  it('counts eligible voters, not members', () => {
+    // "An eligible voter is a member with a submission in this round -- a member who
+    // did not submit cannot vote, so the round must not wait for them." Five members,
+    // three of whom submitted, so the round waited out its deadline; three ballots is
+    // every ballot there will ever be.
+    const twoQuiet = round({ submittedAt: threeBy('2027-01-06T09:00:00Z'), ballotsCast: 3 })
+
+    expect(roundPhase({ ...twoQuiet, ballotsCast: 2 }, at('2027-01-30T00:00:00Z'))).toBe('voting')
+    expect(roundPhase(twoQuiet, at('2027-01-30T00:00:00Z'))).toBe('awaiting_finalisation')
+  })
+
+  it('never walks a round forward out of watching', () => {
+    // Defensive, and the reason the check is placed after the voting-opens comparison
+    // rather than before it. A ballot cannot be cast during `watching` -- the route
+    // refuses it and `canSubmitBallot` is the predicate -- but a derivation that
+    // skipped `voting` entirely on a bad row would hide the lineup's whole voting
+    // window, and nothing downstream would ever notice.
+    expect(roundPhase(threeMember(3), at('2027-01-20T00:00:00Z'))).toBe('watching')
+  })
+
+  it('leaves the voting deadline exactly where it was', () => {
+    // The same min()/max() distinction as the submission close: what ends early is the
+    // PHASE. Nothing here may pull a deadline in, because a deadline that moved would
+    // be one M9 could mail a 48-hour warning against and then contradict.
+    const early = effectiveDeadlines(threeMember(3), whileVoting)
+    const waiting = effectiveDeadlines(threeMember(0), whileVoting)
+
+    expect(early).toEqual(waiting)
+    expect(early.votingCloses.toISOString()).toBe('2027-01-31T09:00:00.000Z')
+  })
+
+  it('is still beaten by the stored statuses', () => {
+    const cancelled = round({ status: 'cancelled', activeMembers: 3, submittedAt: allIn })
+    const finalised = threeMember(3)
+
+    expect(roundPhase(cancelled, whileVoting)).toBe('cancelled')
+    expect(roundPhase({ ...finalised, status: 'finalised' }, whileVoting)).toBe('finalised')
+  })
+
+  it('beats a voting deadline the commissioner pushed out by hand', () => {
+    // SPEC.md § Edge cases: "The commissioner extended a deadline, then the last
+    // ballot arrives -- the round ends. The extension bought time for work that has
+    // now happened."
+    const extended = round({
+      activeMembers: 3,
+      submittedAt: allIn,
+      ballotsCast: 3,
+      times: { ...times, votingClosesAt: at('2027-03-01T01:00:00Z') },
+    })
+
+    expect(roundPhase({ ...extended, ballotsCast: 2 }, whileVoting)).toBe('voting')
+    expect(roundPhase(extended, whileVoting)).toBe('awaiting_finalisation')
+  })
+
+  it('is monotone: a round whose ballots are all in never returns to voting', () => {
+    const full = threeMember(3)
+    const order = ['submitting', 'watching', 'voting', 'awaiting_finalisation']
+    let previous = ''
+
+    for (let hour = 0; hour <= 24 * 30; hour += 6) {
+      const phase = roundPhase(full, new Date(times.opensAt.getTime() + hour * 3_600_000))
+      if (previous !== '') {
+        expect(order.indexOf(phase)).toBeGreaterThanOrEqual(order.indexOf(previous))
+      }
+      previous = phase
+    }
+    expect(previous).toBe('awaiting_finalisation')
+  })
+
+  it('never reports voting over on a round that never reached three films', () => {
+    // `ballotsCast >= submittedAt.length` is trivially true at zero of zero, and would
+    // be true again for two ballots on a two-film round. Neither may walk an unfilled
+    // round anywhere: it extends until the backstop and then expires, which is the
+    // whole point of the three-film minimum. The minimum is therefore checked here as
+    // well as in the submission close.
+    const empty = round({ activeMembers: 3, submittedAt: [], ballotsCast: 0 })
+    const two = round({ activeMembers: 3, submittedAt: allIn.slice(0, 2), ballotsCast: 2 })
+    const pastBackstop = at('2027-02-08T00:00:00Z')
+
+    expect(roundPhase(empty, whileVoting)).toBe('submitting')
+    expect(roundPhase(two, whileVoting)).toBe('submitting')
+    expect(roundPhase(empty, pastBackstop)).toBe('expired')
+    expect(roundPhase(two, pastBackstop)).toBe('expired')
   })
 })
 

@@ -101,6 +101,33 @@ export async function listRoundSubmissions(db: Db, roundId: string): Promise<Sub
   return rows.map((row) => ({ ...row.submission, film: row.film }))
 }
 
+/** Who picked what, with no film attached: the two columns a ballot is checked against. */
+export interface SubmissionOwner {
+  readonly id: string
+  readonly userId: string
+}
+
+/**
+ * Every submission in a round as `(id, user_id)`, for the rules that need to know whose
+ * film is whose.
+ *
+ * **No route may return this shape, at any phase**, for the same reason
+ * `listRoundSubmissions` says so: it is the whole film-to-member mapping SPEC.md
+ * § Visibility rule 2 exists to hide. `validateBallot` reads it to answer "is this your
+ * own film", and what leaves the process is a refusal code.
+ *
+ * It exists beside `listRoundSubmissions` rather than reusing it because a ballot check
+ * has no use for the film join: a five-film round would otherwise fetch five cached
+ * films, with their overviews and their casts, to compare five uuids.
+ */
+export async function listSubmissionOwners(db: Db, roundId: string): Promise<SubmissionOwner[]> {
+  return db
+    .select({ id: submissions.id, userId: submissions.userId })
+    .from(submissions)
+    .where(eq(submissions.roundId, roundId))
+    .orderBy(asc(submissions.createdAt))
+}
+
 /** One member's pick in one round, with its film. Null when they have not picked. */
 export async function getMySubmission(
   db: Db,
