@@ -12,14 +12,13 @@
  * note made literal. What is due is `dueNotifications` in `@movie-league/core`.
  */
 
-import { asc, desc, eq } from 'drizzle-orm'
+import { and, asc, desc, eq, isNotNull } from 'drizzle-orm'
 import type { LeagueNotificationFacts, RoundSchedule } from '@movie-league/core'
 import type { Db } from '../client'
 import { leagues, rounds, seasons, type LeagueRow } from '../schema'
 import { listActiveMemberIds } from './roster'
 import { listSubmissionOwners } from './submissions'
 import { listBallotedVoterIds } from './votes'
-import { lastFinalisedRound } from './round-chain'
 import { persistExtension, resolveCurrentRound } from './rounds'
 
 /** What an email's subject line is allowed to call a round or a season. */
@@ -84,17 +83,22 @@ export async function readTickLeague(db: Db, league: LeagueRow, now: Date): Prom
   const activeMemberIds = await listActiveMemberIds(db, league.id)
   const labels = new Map<string, SubjectLabel>()
 
-  // The LATEST season, running or not -- not the running one. A season that has just
-  // ended still owes its final round a "results are in", and `getRunningSeason` would
-  // answer null for exactly the league that needs both emails most.
-  const [latestSeason] = await db
-    .select()
-    .from(seasons)
-    .where(eq(seasons.leagueId, league.id))
-    .orderBy(desc(seasons.number))
+  // The latest round in this league that HAS finalised, across every season -- not the
+  // latest round of the latest season. The two differ for exactly as long as it takes a
+  // commissioner to read the final results and press "start a season": the moment they
+  // do, the newest season has no finalised round, and keying on it would lose the
+  // "results are in" for the round that ended the last one.
+  //
+  // This is the shape DECISIONS.md § "The leaderboard shows the newest season that
+  // *has* a table" already records getting wrong once, for the same reason -- a newest
+  // season is not a season with anything to say.
+  const [finalised] = await db
+    .select({ id: rounds.id, index: rounds.index, prompt: rounds.prompt })
+    .from(rounds)
+    .innerJoin(seasons, eq(seasons.id, rounds.seasonId))
+    .where(and(eq(seasons.leagueId, league.id), eq(rounds.status, 'finalised')))
+    .orderBy(desc(seasons.number), desc(rounds.index))
     .limit(1)
-
-  const finalised = latestSeason ? await lastFinalisedRound(db, latestSeason.id) : null
   if (finalised) {
     labels.set(finalised.id, {
       subjectType: 'round',
@@ -103,11 +107,17 @@ export async function readTickLeague(db: Db, league: LeagueRow, now: Date): Prom
     })
   }
 
-  const endedSeasonId = latestSeason && latestSeason.status !== null ? latestSeason.id : null
-  if (latestSeason && endedSeasonId !== null) {
-    labels.set(latestSeason.id, {
+  // And the latest season that has ENDED, for the same reason.
+  const [endedSeason] = await db
+    .select({ id: seasons.id, number: seasons.number })
+    .from(seasons)
+    .where(and(eq(seasons.leagueId, league.id), isNotNull(seasons.status)))
+    .orderBy(desc(seasons.number))
+    .limit(1)
+  if (endedSeason) {
+    labels.set(endedSeason.id, {
       subjectType: 'season',
-      number: latestSeason.number,
+      number: endedSeason.number,
       prompt: null,
     })
   }
@@ -147,7 +157,7 @@ export async function readTickLeague(db: Db, league: LeagueRow, now: Date): Prom
       commissionerId: league.commissionerId,
       activeMemberIds,
       latestFinalisedRoundId: finalised?.id ?? null,
-      endedSeasonId,
+      endedSeasonId: endedSeason?.id ?? null,
       current: resolved
         ? {
             roundId: resolved.round.id,

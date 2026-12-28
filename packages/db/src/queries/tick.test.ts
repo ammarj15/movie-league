@@ -21,6 +21,7 @@ import { createLeague } from './leagues'
 import { joinLeague } from './roster'
 import { startSeason } from './seasons'
 import { extendDeadline, persistExtension, resolveCurrentRound } from './rounds'
+import { endSeasonEarly, finaliseRound } from './results'
 import { cacheFilm, putSubmission, type FilmInput } from './submissions'
 import { castBallot } from './votes'
 import { readTickLeague, listLeaguesForTick } from './tick'
@@ -256,6 +257,57 @@ describe('reading a league for the tick', () => {
       'prompt_needed',
     ])
     expect(due[0]?.subjectId).toBe(roundOne.id)
+  })
+
+  /**
+   * A commissioner who reads the final results and immediately starts the next season
+   * must not take the "results are in" email with them. Keying on the latest SEASON
+   * rather than on the latest thing that has something to say is the mistake
+   * DECISIONS.md already records making once, on the leaderboard.
+   */
+  it('still reports the last round of a season a new one has already replaced', async () => {
+    const submitted = at('2027-01-05T14:00:00Z')
+    const adasFilm = await pick(ada, film(949, 'Heat'), submitted)
+    const gracesFilm = await pick(grace, film(7968, 'Ronin'), submitted)
+    const alansFilm = await pick(alan, film(238, 'The Godfather'), submitted)
+    await castBallot(harness.db, {
+      roundId: roundOne.id,
+      voterId: ada,
+      ranking: [gracesFilm, alansFilm],
+    })
+    await castBallot(harness.db, {
+      roundId: roundOne.id,
+      voterId: grace,
+      ranking: [adasFilm, alansFilm],
+    })
+    await castBallot(harness.db, {
+      roundId: roundOne.id,
+      voterId: alan,
+      ranking: [adasFilm, gracesFilm],
+    })
+
+    const afterVoting = at('2027-01-31T12:00:00Z')
+    await finaliseRound(harness.db, roundOne.id, afterVoting)
+    await endSeasonEarly(harness.db, roundOne.seasonId, afterVoting)
+
+    // The commissioner starts season 2 before any tick has run.
+    await startSeason(harness.db, {
+      leagueId: league.id,
+      plannedRounds: 4,
+      dropLowest: true,
+      prompt: 'best western',
+      opensAt: at('2027-02-01T01:00:00Z'),
+    })
+
+    const read = await tick(at('2027-02-01T02:00:00Z'))
+
+    expect(read.facts.latestFinalisedRoundId).toBe(roundOne.id)
+    expect(read.facts.endedSeasonId).toBe(roundOne.seasonId)
+    expect(read.labels.get(roundOne.id)).toMatchObject({ subjectType: 'round', number: 1 })
+
+    const kinds = dueNotifications(read.facts, at('2027-02-01T02:00:00Z')).map((due) => due.kind)
+    expect(kinds).toContain('results_published')
+    expect(kinds).toContain('season_ended')
   })
 
   /**
