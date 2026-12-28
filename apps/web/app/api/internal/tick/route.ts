@@ -1,6 +1,6 @@
 import { timingSafeEqual } from 'node:crypto'
 import { cronSecret } from '@/lib/env'
-import { json, ok } from '@/lib/api/respond'
+import { ok, unauthorized } from '@/lib/api/respond'
 import { runTick } from '@/lib/api/tick'
 
 /**
@@ -56,7 +56,7 @@ export async function POST(request: Request): Promise<Response> {
   // in SPEC's own API outline. Pretending it is absent would only make a misconfigured
   // cron job look like a routing bug.
   if (!presented(request.headers.get('authorization'), cronSecret())) {
-    return json({ error: 'unauthorized' }, 401)
+    return unauthorized()
   }
 
   // The report is counts and league ids: nothing a member wrote, and nothing that

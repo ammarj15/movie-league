@@ -1,5 +1,5 @@
 /**
- * Everything the scheduler needs to know about one league, in one read.
+ * Everything the scheduler needs to know about one league, behind one call.
  *
  * The tick is the only caller. It wants three things at once -- the materialisations
  * the derivation says are owed, the facts `dueNotifications` takes, and the handful of
