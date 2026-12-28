@@ -171,6 +171,23 @@ RESEND_API_KEY=
 EMAIL_FROM="Movie League <league@yourdomain.com>"
 ```
 
+**`EMAIL_FROM` must be on a domain verified in Resend, or `onboarding@resend.dev`.** Not your
+own mailbox: a `@gmail.com` sender is refused with `403 The gmail.com domain is not verified`,
+because nobody can verify gmail.com. The M9 live run hit exactly this. Until you have a
+domain, use:
+
+```
+EMAIL_FROM="Movie League <onboarding@resend.dev>"
+```
+
+which Resend accepts from any account and delivers **only to your own account address** — fine
+for proving the pipeline, useless for a real league.
+
+**Give the sending key the `sending_access` permission only.** It is the one the server holds,
+and sending is all it needs. Note the consequence for debugging: a restricted key answers
+`401 restricted_api_key` to `GET /domains`, so check verification in the dashboard rather than
+over the API.
+
 4. **Point Supabase auth at Resend.** This is not optional. Supabase has **two different
    email limits**, and both matter:
    - *Before* custom SMTP: the built-in sender delivers **only to members of your Supabase
@@ -232,7 +249,7 @@ hour-granularity timing, which is why the scheduler lives in Supabase instead �
 
 ---
 
-## 8. Supabase Cron (at milestone M9, not before)
+## 8. Supabase Cron
 
 1. In Supabase, **Integrations → Cron → Enable**.
 2. Create a job named `movie-league-tick`, schedule `*/5 * * * *`, making an HTTP POST to
@@ -241,6 +258,37 @@ hour-granularity timing, which is why the scheduler lives in Supabase instead �
 3. Confirm runs appear in the job's history.
 
 This also generates enough database activity to stop the free project pausing.
+
+**Check a run's response body, not just that it ran.** The tick answers with a JSON report —
+`{"leagues":1,"sent":3,"skipped":0,"deferred":0,"failed":0,"errors":[]}`. `skipped` is the
+normal answer once the first run has been and gone: it counts notifications somebody already
+claimed. The two worth watching are `failed`, which is a message that will not be retried
+(usually an address Resend refused, or a member with no address at all), and `errors`, which
+names any league whose resolution threw.
+
+**The tick is safe to call by hand**, from a terminal, as often as you like:
+
+```
+curl -X POST https://yourdomain.com/api/internal/tick \
+  -H "Authorization: Bearer $CRON_SECRET"
+```
+
+Nothing it does happens twice. A notification is claimed by a unique constraint before it is
+sent, finalising a finalised round is a no-op, and the deadline write only fires when the
+derived deadline is later than the stored one.
+
+**If mail is not arriving**, check in this order: the job's run history for a non-200; the
+response body's `failed` and `errors`; the **Vercel function logs**, where the notifier writes
+`resend: <status> <Resend's own message>` for every refusal — that line is what names an
+unverified sender or a bad address; then **Resend → Logs**, which shows every message the API
+accepted and what happened to it afterwards. A message that reached Resend and bounced is
+a DNS or reputation problem, not an application one.
+
+**Why the deadlines still work if this job never runs at all.** Phase, deadlines and scores
+are derived from timestamps, and finalisation happens on the first request that needs
+results. An outage here delays email and nothing else — see DECISIONS.md. The one thing it
+does cost is the keep-alive, so a long outage plus a quiet week can still let the free project
+pause.
 
 ---
 
@@ -264,6 +312,10 @@ CRON_SECRET=
 
 Only the three `NEXT_PUBLIC_` ones are safe to expose to a browser. If you ever find one of
 the other seven in client code, treat it as a leaked credential and rotate it.
+
+**M9 needs all ten.** `RESEND_API_KEY` and `EMAIL_FROM` are read by the notifier,
+`CRON_SECRET` by the tick route, and `NEXT_PUBLIC_SITE_URL` by every link in every email —
+set it to the deployed URL on Vercel, or members get links to `localhost`.
 
 **M1 needs only four of them**: `NEXT_PUBLIC_SUPABASE_URL`,
 `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`, `DATABASE_URL`, `MIGRATION_DATABASE_URL`, plus

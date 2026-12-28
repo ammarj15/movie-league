@@ -75,6 +75,18 @@ export const filmCacheDays = 30
 export const extensionIncrementDays = 3
 export const backstopDays = 30
 
+/**
+ * How long before a deadline the "you still haven't" warning goes out.
+ *
+ * SPEC.md § Notifications names 48 hours twice, for submissions and for ballots. In
+ * hours rather than days because it is a *reminder* and not a deadline: nothing is
+ * generated at the league's deadline hour, and nothing about it crosses a calendar, so
+ * the local-days arithmetic the rest of this file insists on would be ceremony here.
+ * A DST boundary moves this warning by an hour, which is the correct answer for
+ * "48 hours before" and would be the wrong one for a deadline.
+ */
+export const deadlineWarningHours = 48
+
 export const config = {
   minLeagueSize,
   maxLeagueSize,
@@ -96,6 +108,7 @@ export const config = {
   filmCacheDays,
   extensionIncrementDays,
   backstopDays,
+  deadlineWarningHours,
 } as const
 
 export type Config = typeof config

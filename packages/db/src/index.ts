@@ -13,6 +13,9 @@ export {
   watches,
   votes,
   roundResults,
+  notifications,
+  notificationKind,
+  notificationSubject,
   seasons,
   seasonStatus,
   type LeagueMemberRow,
@@ -21,6 +24,8 @@ export {
   type MemberStatus,
   type ProfileRow,
   type FilmRow,
+  type NotificationRow,
+  type NotificationSubject,
   type RoundResultRow,
   type RoundRow,
   type RoundStatus,
@@ -73,6 +78,7 @@ export {
   countBallotedVoters,
   getMyBallot,
   hasVoted,
+  listBallotedVoterIds,
   VoteError,
   type CastBallotInput,
 } from './queries/votes'
@@ -114,6 +120,19 @@ export {
   type StartSeasonInput,
 } from './queries/seasons'
 export {
+  claimNotification,
+  listEmailAddresses,
+  listNotifications,
+  releaseNotification,
+  type NotificationClaim,
+} from './queries/notifications'
+export {
+  listLeaguesForTick,
+  readTickLeague,
+  type SubjectLabel,
+  type TickLeague,
+} from './queries/tick'
+export {
   appendRound,
   cancelRound,
   countCountingRounds,
@@ -121,6 +140,7 @@ export {
   getRoundWithLeague,
   getSubmissionTimes,
   listRounds,
+  persistExtension,
   resolveCurrentRound,
   RoundError,
   setPrompt,

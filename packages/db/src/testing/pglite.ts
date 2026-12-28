@@ -27,6 +27,15 @@ export async function createTestDb(): Promise<TestDb> {
   const client = new PGlite()
   const db = drizzle({ client, schema })
 
+  // Supabase owns `auth`, and our migrations never touch it -- see `src/auth.ts`. In
+  // production the table is already there; here nothing would create it, and the one
+  // query that reads an email address would fail for a reason that has nothing to do
+  // with the code under test. Two columns, because two columns are all we read.
+  await client.exec(`
+    CREATE SCHEMA IF NOT EXISTS auth;
+    CREATE TABLE IF NOT EXISTS auth.users (id uuid PRIMARY KEY, email text);
+  `)
+
   await migrate(db, { migrationsFolder })
 
   return {

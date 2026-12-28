@@ -31,6 +31,7 @@ const tables = [
   'watches',
   'votes',
   'round_results',
+  'notifications',
 ] as const
 
 const seedProfile = async (id: string, displayName: string) => {

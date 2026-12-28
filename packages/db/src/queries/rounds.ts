@@ -22,6 +22,7 @@ import {
   roundPhase,
   type RoundPhase,
   type RoundSchedule,
+  type RoundState,
 } from '@movie-league/core'
 import type { Db } from '../client'
 import {
@@ -40,6 +41,7 @@ import {
   lastFinalisedRound,
   nextLiveRound,
   RoundError,
+  roundWithZone,
   stateOf,
 } from './round-chain'
 
@@ -52,6 +54,16 @@ export interface CurrentRound {
   readonly schedule: RoundSchedule
   /** The league's zone, which is what every deadline above was generated in. */
   readonly timeZone: string
+  /**
+   * The exact inputs `phase` and `schedule` were derived from.
+   *
+   * Carried so that a second caller needing the same derivation does not re-read the
+   * four queries behind it -- M9's tick wants the phase, the schedule AND the state,
+   * over a `max: 1` pool. It is also the shape `dueNotifications` takes, which is how
+   * the tick is kept from assembling a state that disagrees with the phase it was
+   * handed.
+   */
+  readonly state: RoundState
   /**
    * How many films are in, and how many members the round is waiting for.
    *
@@ -137,6 +149,7 @@ export async function resolveCurrentRound(
       phase,
       schedule: effectiveDeadlines(state, now),
       timeZone,
+      state,
       submissionCount: submittedAt.length,
       activeMembers,
       suggestedPrompt: await replacedPrompt(db, round),
@@ -156,6 +169,7 @@ export async function resolveCurrentRound(
     phase: roundPhase(replacementState, now),
     schedule: effectiveDeadlines(replacementState, now),
     timeZone,
+    state: replacementState,
     submissionCount: 0,
     activeMembers,
     suggestedPrompt: round.prompt,
@@ -340,6 +354,68 @@ export async function extendDeadline(
       .where(eq(rounds.id, roundId))
       .returning()
     if (!updated) throw new RoundError('the deadline could not be written')
+
+    return updated
+  })
+}
+
+/**
+ * Write the automatic extension the derivation has already made.
+ *
+ * This is the tick's one write to a deadline, and it is a **persistence, never a
+ * decision**: the value stored is the one `effectiveDeadlines` derived, which every
+ * page load has been showing since the moment it became true. SPEC.md § "Auto-extension
+ * is derived, and must be monotone" -- "the tick persists the value to
+ * `submission_closes_at` and sends the at-risk email".
+ *
+ * Only when the derived value is strictly later than the stored one, which is what
+ * makes it safe to call every five minutes forever: a round that is keeping up, a round
+ * whose commissioner pushed the deadline out further by hand, and a round whose
+ * extension has already been persisted all take no write at all.
+ *
+ * **`voting_opens_at` and `voting_closes_at` are never written here.** SPEC.md § Data
+ * model: "NOTHING may ever persist a value into [either] except a commissioner's manual
+ * extension. A tick writing the deadline chain into either would be indistinguishable
+ * from one" -- and M9 depends on exactly that, since `deadline_extended` detects a
+ * manual extension by finding a stored deadline above its automatic value.
+ *
+ * `extension_count` is set to the derived index rather than incremented. It RECORDS
+ * what has been announced, and a tick that missed three extensions must not report one.
+ */
+export async function persistExtension(
+  db: Db,
+  roundId: string,
+  now: Date,
+): Promise<RoundRow | null> {
+  return db.transaction(async (tx) => {
+    const found = await roundWithZone(tx, roundId, true)
+    if (!found) throw new RoundError('no such round')
+
+    const { round, leagueId, timeZone } = found
+    // Terminal rounds keep the columns they finished with. Rewriting a finalised
+    // round's deadline changes no phase and no score, and it would make the row
+    // disagree with the results already published against it.
+    if (round.status !== 'active') return null
+
+    const state = stateOf(
+      round,
+      timeZone,
+      await getSubmissionTimes(tx, round.id),
+      await countActiveMembers(tx, leagueId),
+      await countBallotedVoters(tx, round.id),
+    )
+    const schedule = effectiveDeadlines(state, now)
+    if (schedule.autoSubmissionCloses.getTime() <= round.submissionClosesAt.getTime()) return null
+
+    const [updated] = await tx
+      .update(rounds)
+      .set({
+        submissionClosesAt: schedule.autoSubmissionCloses,
+        extensionCount: schedule.extensionIndex,
+      })
+      .where(eq(rounds.id, roundId))
+      .returning()
+    if (!updated) throw new RoundError('the extension could not be written')
 
     return updated
   })

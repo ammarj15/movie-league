@@ -123,6 +123,25 @@ export interface RoundSchedule {
   /** 30 local days past the original deadline. Caps the automatic extension only. */
   readonly backstop: Date
   /**
+   * The same three deadlines **before** `max()` with the stored column: where the rules
+   * alone put them, with no human's hand in it.
+   *
+   * They exist so that a manual extension can be *detected* rather than recorded.
+   * SPEC.md § Data model forbids anything from persisting into `voting_opens_at` or
+   * `voting_closes_at` except a commissioner's extension, and the tick persists into
+   * `submission_closes_at` only the value the automatic rule already derived -- so a
+   * stored deadline strictly above its automatic value can only have been put there by
+   * a human. M9's `deadline_extended` is that comparison and nothing else: no flag, no
+   * log, no column.
+   *
+   * Note the two voting values are derived from the **effective** submission close, not
+   * the automatic one. An extension to submissions cascades, and the cascaded voting
+   * deadline is not itself a decision anybody made about voting.
+   */
+  readonly autoSubmissionCloses: Date
+  readonly autoVotingOpens: Date
+  readonly autoVotingCloses: Date
+  /**
    * How many increments the automatic extension has applied, 0 if none.
    *
    * Derived, so it is the same whether or not a tick ran -- which is why M9 keys the
@@ -247,14 +266,10 @@ export function effectiveDeadlines(
   // round opened -- so the only thing that can put one ABOVE the cascade is a
   // commissioner extending it by hand. A floor that was the *template* instead would
   // sit above every early close and silently cancel this entire rule.
-  const votingOpens = latest(
-    times.votingOpensAt,
-    addLocalDays(submissionsClosedAt, config.watchingDays, timeZone),
-  )
-  const votingCloses = latest(
-    times.votingClosesAt,
-    addLocalDays(votingOpens, config.votingDays, timeZone),
-  )
+  const autoVotingOpens = addLocalDays(submissionsClosedAt, config.watchingDays, timeZone)
+  const votingOpens = latest(times.votingOpensAt, autoVotingOpens)
+  const autoVotingCloses = addLocalDays(votingOpens, config.votingDays, timeZone)
+  const votingCloses = latest(times.votingClosesAt, autoVotingCloses)
 
   return {
     submissionCloses,
@@ -264,6 +279,9 @@ export function effectiveDeadlines(
     votingCloses,
     backstop,
     extensionIndex: announced,
+    autoSubmissionCloses: derived,
+    autoVotingOpens,
+    autoVotingCloses,
   }
 }
 

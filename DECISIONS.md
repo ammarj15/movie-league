@@ -1166,7 +1166,118 @@ case with no table was also the one case with no way to reach the archive.
 tiny; a single query returning the newest season with results would be the fix if it ever is
 not.
 
+### The tick emails about state, never about transitions
+**Chosen:** every notification is due as a function of what the database holds right now --
+the current round's phase, the season's latest finalised round, the round the current one
+replaces -- and the tick sends whatever is due and not yet claimed.
+**Alternatives:** a transition log the tick appends to and drains; a `notified_at` column per
+round per kind.
+**Why:** it is the only design in which a scheduler outage is still "only email is delayed".
+A log is a second source of truth about what happened, written by the very component the
+whole architecture refuses to trust. And finalisation is **lazy** — a page load finalises
+most rounds — so a log written by the tick would be missing the one event members care most
+about.
+**Cost:** a phase shorter than the tick interval sends no mail for that phase. Five minutes,
+bounded, and it cannot touch `results_published`, `round_cancelled` or `season_ended`, none
+of which is a phase window. The alternative — emailing for every phase a finalised round ever
+passed through — backfills a league's whole history on the first tick.
+
+### A manual extension is detected, not recorded
+**Chosen:** `deadline_extended` fires when a stored deadline is strictly later than the value
+the rules alone derive. `effectiveDeadlines` returns both, as `autoSubmissionCloses`,
+`autoVotingOpens` and `autoVotingCloses`.
+**Alternatives:** an `extended_by` or `extended_at` column written by `PATCH /api/rounds/:id`;
+sending the email from that route.
+**Why:** SPEC.md already forbids anything but a commissioner from persisting into the two
+voting deadlines, and the tick persists into `submission_closes_at` only the value the
+automatic rule produced. Those two prohibitions make the comparison exact — a stored deadline
+above its automatic value has exactly one possible author — so a column would record a fact
+the data already proves, and a column can disagree with the data.
+**It also survives a missed tick**, which a route-side send does not: the derived index never
+moves for a manual extension, so without this kind a commissioner extending a stuck
+`watching` round would be silent, and league-wide visibility is the only check on that power.
+**Cost:** the three `auto*` fields are on a type every caller sees, for one caller.
+
+### `releaseNotification`, which softens "written before sending"
+**Chosen:** the claim is written first, as SPEC.md says, and given back only for a send the
+provider demonstrably did not accept — the request never completed, or came back 5xx.
+**Alternatives:** never release, which is SPEC.md read literally; release on any failure.
+**Why:** read literally, a tick that dies between the insert and the send loses that email
+forever, with no retry and no trace. "The results are in" is the wrong email to lose. A 4xx
+keeps the row deliberately: a malformed address will be malformed in five minutes too, and
+releasing there retries the same refusal every five minutes until somebody notices.
+**Cost:** a provider that accepted a message and then failed to say so sends one duplicate.
+That is strictly better than the same failure losing the message, and it is why `SendOutcome`
+has three values rather than being a boolean.
+
+### Email addresses are read from `auth.users`, never copied
+**Chosen:** `packages/db/src/auth.ts` declares Supabase's `auth.users` with the two columns we
+read, outside `schema.ts` so drizzle-kit can never generate DDL for it. The PGlite harness
+creates a two-column stand-in.
+**Alternatives:** an `email` column on `profiles`, written at sign-in.
+**Why:** it keeps `auth` what the M1 decision already made it — "a schema we read and never
+write". A copy is a second place for one fact to live, and it goes stale silently: a member
+who changes their address in Supabase would keep getting league mail at the old one, which is
+a bug nobody can see from inside the app.
+**Cost:** the test harness has to supply a table production gets for free. That is the honest
+shape of the dependency rather than a workaround for it.
+
+### Email dates are in the league's zone, with the zone named in full
+**Chosen:** `Thu 7 Jan, 8:00 pm Eastern Standard Time`, fixed `en-GB`, `timeZoneName: 'long'`.
+**Alternatives:** each member's own zone, as every page uses; a short zone name; UTC.
+**Why:** a page can use the reader's zone because a browser knows where it is. A server
+rendering an email once, hours before anybody opens it, cannot — and the league's zone is the
+one every deadline was generated in, so it is the honest answer. Naming it is not decoration:
+the same message reaches five members, and "8:00 pm" unqualified reads as the reader's own.
+**`timeZoneName: 'short'` is a trap.** It is rendered in the *locale's* terms, so `en-GB`
+calls New York "GMT-5" while `en-US` calls London "GMT+1" — each knows the abbreviations of
+its own region and falls back to an offset everywhere else. The long name is spelt out for
+every zone.
+
+### Notification kinds are a Postgres enum generated from core's list
+**Chosen:** `notification_kind`, built from `notificationKinds` in `packages/core`.
+**Alternatives:** a `text` column, as SPEC.md's sketch had it.
+**Why:** the same discipline as every other closed set in this schema. The failure a free-text
+kind allows is specific and silent: a typo produces a dedup key that collides with nothing, so
+the "once only" notification is sent on every tick, forever, to everyone.
+**Cost:** adding a kind needs a migration — the right amount of friction for a new email that
+five people cannot unsubscribe from.
+
+### The tick scans every league, every five minutes
+**Chosen:** `listLeaguesForTick` returns all of them, with no "changed since" filter.
+**Why:** at this scale a filter is a cache to get wrong, and a quiet league costs a handful of
+indexed reads that write nothing. It is also what keeps the free Supabase project from pausing
+after seven quiet days, which is one of the reasons the tick exists.
+**A league is the unit of failure.** One league whose resolution throws is caught, recorded in
+the response, and the loop continues: a scheduler that fails whole stops every league's clock
+for one league's bug.
+**Cost:** linear in leagues. Sequential rather than concurrent, because the pool is `max: 1`
+per warm instance by design — ten in parallel is ten queries queueing on one connection.
+
+### Resend over `fetch`, not the SDK
+**Chosen:** one POST to `api.resend.com/emails`, the way `lib/tmdb.ts` talks to TMDB.
+**Why:** it is a JSON body and a bearer header. A dependency for that is a dependency to
+audit, update and bundle, and `packages/core` holding the port means the adapter is the only
+thing that would ever need replacing.
+**Cost:** we hand-roll the five fields and the timeout. Five seconds here rather than TMDB's
+eight: the tick sends in a loop for a cron job, not for a member watching a page.
+
+
 ## Things we got wrong
+
+### Let drizzle-kit re-propose a statement a hand-written migration had already run
+**What happened:** `pnpm db:generate` for M9's `notifications` table also emitted
+`DROP INDEX "round_results_user_id_idx"` — an index migration 0009 had already dropped by
+hand. Applied as generated, 0010 would have failed on every database that had run 0009, which
+is all of them.
+**Why:** drizzle-kit diffs against the newest *snapshot*, and a hand-written migration leaves
+none. 0009 was hand-written, so the diff was taken against 0008's snapshot, which still
+described the index.
+**Fix:** the statement was deleted from 0010 and the deletion documented in the file, because
+the next hand-written migration will cause it again. The snapshot 0010 writes is correct, so
+the ghost does not survive into 0011.
+**The general shape:** a generated migration is a *proposal*. Every one of 0001, 0002, 0006,
+0008 and now 0010 needed reading before it was applied.
 
 ### Treated an applied migration as editable
 **What happened:** M3 edited `0002_league_capacity.sql` after it had been applied to the live

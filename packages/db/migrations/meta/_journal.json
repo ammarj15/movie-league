@@ -71,6 +71,13 @@
       "when": 1798478665036,
       "tag": "0009_drop_unused_result_index",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1798485516386,
+      "tag": "0010_notifications",
+      "breakpoints": true
     }
   ]
 }

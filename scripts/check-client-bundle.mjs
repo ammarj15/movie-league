@@ -64,10 +64,14 @@ const secrets = {
   DATABASE_URL: 'postgresql://placeholder:6b22f9e7@example.invalid:6543/postgres',
   MIGRATION_DATABASE_URL: 'postgresql://placeholder:1c74ea30@example.invalid:5432/postgres',
   CRON_SECRET: 'cron-placeholder-77e1c4da',
+  RESEND_API_KEY: 're_placeholder_2a98d3f1',
+  // Not a credential, but one of the seven non-public variables SETUP.md lists, and a
+  // sender address in a bundle is an address a scraper gets for free.
+  EMAIL_FROM: 'placeholder-sender-5a9c31e7@example.invalid',
 }
 
 /** Things that should never be in a browser bundle whatever the environment holds. */
-const neverPresent = ['api.themoviedb.org', 'service_role', 'sb_secret_']
+const neverPresent = ['api.themoviedb.org', 'api.resend.com', 'service_role', 'sb_secret_']
 
 // `.env.local` first, because that is what the build will use. Anything already in the
 // process environment wins over it, matching Next's own precedence.
