@@ -24,6 +24,7 @@ export {
   deadlineAfter,
   earliest,
   fromWallTime,
+  isAtDeadlineHour,
   latest,
   offsetMinutesAt,
   toWallTime,

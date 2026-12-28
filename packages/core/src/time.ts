@@ -218,3 +218,22 @@ export const latest = (a: Date, b: Date): Date => (a.getTime() >= b.getTime() ? 
 
 /** The earlier of two instants. */
 export const earliest = (a: Date, b: Date): Date => (a.getTime() <= b.getTime() ? a : b)
+
+/**
+ * Whether a deadline really falls at the league's deadline hour.
+ *
+ * Every deadline generated from the duration template does -- that is the point of
+ * `deadlineAfter`, and the UI says so beside each one. A deadline that came from
+ * somewhere else does not: when a round closes early, the chain is measured from the
+ * moment the last member submitted, so voting opens at 19:36 local and a note reading
+ * "set 20:00" is simply false. Asking the calendar is the only way to tell, because by
+ * then the two kinds of deadline are the same type.
+ */
+export const isAtDeadlineHour = (
+  instant: Date,
+  timeZone: string,
+  deadlineHour: number,
+): boolean => {
+  const wall = toWallTime(instant, timeZone)
+  return wall.hour === deadlineHour && wall.minute === 0 && wall.second === 0
+}

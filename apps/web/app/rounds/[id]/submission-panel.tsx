@@ -184,42 +184,14 @@ export function SubmissionPanel({ round }: { round: RoundSubmissionView }) {
         </button>
       </form>
 
-      {results !== null && results.length === 0 && (
-        <p className="text-sm opacity-70">Nothing matched that. Try another spelling.</p>
-      )}
-
-      {results !== null && results.length > 0 && (
-        <ul className="flex flex-col gap-2">
-          {results.map((film) => (
-            <li key={film.tmdbId}>
-              <button
-                type="button"
-                onClick={() => void pick(film)}
-                disabled={busy || film.alreadyPlayed}
-                className="border-ink/15 flex min-h-12 w-full items-start gap-3 rounded-xl border p-3 text-left disabled:opacity-50"
-              >
-                <Poster path={film.posterPath} title={film.title} />
-                <span className="flex flex-col gap-1">
-                  <span className="text-base font-medium">
-                    {film.title}
-                    {film.releaseYear !== null && (
-                      <span className="opacity-60"> ({film.releaseYear})</span>
-                    )}
-                  </span>
-                  {film.alreadyPlayed ? (
-                    <span className="text-sm opacity-70">
-                      This league has played this one before.
-                    </span>
-                  ) : (
-                    <span className="line-clamp-3 text-sm opacity-70">{film.overview}</span>
-                  )}
-                </span>
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
-
+      {/*
+        The answer to pressing a result goes HERE, directly under the search box, and
+        not after the list. TMDB returns twenty results: with the warning below them, a
+        member who picked the first one saw the page sit there doing nothing, and the
+        thing it was waiting for was a screen and a half further down. Found by driving
+        the real UI; no test could have seen it, which is the third bug of this shape
+        after M1's "you are the member" and M4's dead commissioner buttons.
+      */}
       {pending && (
         <div
           role="alertdialog"
@@ -254,6 +226,42 @@ export function SubmissionPanel({ round }: { round: RoundSubmissionView }) {
         <p role="alert" className="text-sm text-red-600 dark:text-red-400">
           {error}
         </p>
+      )}
+
+      {results !== null && results.length === 0 && (
+        <p className="text-sm opacity-70">Nothing matched that. Try another spelling.</p>
+      )}
+
+      {results !== null && results.length > 0 && (
+        <ul className="flex flex-col gap-2">
+          {results.map((film) => (
+            <li key={film.tmdbId}>
+              <button
+                type="button"
+                onClick={() => void pick(film)}
+                disabled={busy || film.alreadyPlayed}
+                className="border-ink/15 flex min-h-12 w-full items-start gap-3 rounded-xl border p-3 text-left disabled:opacity-50"
+              >
+                <Poster path={film.posterPath} title={film.title} />
+                <span className="flex flex-col gap-1">
+                  <span className="text-base font-medium">
+                    {film.title}
+                    {film.releaseYear !== null && (
+                      <span className="opacity-60"> ({film.releaseYear})</span>
+                    )}
+                  </span>
+                  {film.alreadyPlayed ? (
+                    <span className="text-sm opacity-70">
+                      This league has played this one before.
+                    </span>
+                  ) : (
+                    <span className="line-clamp-3 text-sm opacity-70">{film.overview}</span>
+                  )}
+                </span>
+              </button>
+            </li>
+          ))}
+        </ul>
       )}
     </section>
   )

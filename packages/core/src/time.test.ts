@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { addLocalDays, deadlineAfter, fromWallTime, offsetMinutesAt, toWallTime } from './time'
+import {
+  addLocalDays,
+  deadlineAfter,
+  fromWallTime,
+  isAtDeadlineHour,
+  offsetMinutesAt,
+  toWallTime,
+} from './time'
 
 /**
  * Every fixture below is a real transition, checked against the platform's own zone data
@@ -298,5 +305,39 @@ describe('the deadline hour survives every crossing', () => {
     ['Australia/Lord_Howe', 2027, 3, 30],
   ])('%s, from every day of month %i, +%i local days', (timeZone, year, month, days) => {
     expect(sweep(timeZone as string, year as number, month as number, days as number)).toEqual([])
+  })
+})
+
+describe('whether a deadline sits at the league deadline hour', () => {
+  // The UI prints "set 20:00 <zone>" beside a deadline, and that note has to be true.
+  // Every deadline generated from the duration template is at that hour; a round that
+  // closed early measures its chain from the moment the last member submitted, so its
+  // voting deadline lands at whatever minute that was. The live run for M5 found the
+  // note printed beside 7:36 PM.
+  const ny = 'America/New_York'
+
+  it('is true for a deadline the template generated', () => {
+    expect(isAtDeadlineHour(deadlineAfter(at('2027-01-04T15:00:00Z'), 3, ny, 20), ny, 20)).toBe(
+      true,
+    )
+  })
+
+  it('is false for an instant that merely shares the hour', () => {
+    // 20:30 local is still "8 PM", and the note would still be wrong.
+    expect(isAtDeadlineHour(new Date('2027-01-08T01:30:00Z'), ny, 20)).toBe(false)
+  })
+
+  it('is false for a chain measured from an early close', () => {
+    // The third film landed 2027-01-05 19:36 local, so voting opens at 19:36, not 20:00.
+    const closedEarly = addLocalDays(new Date('2027-01-06T00:36:08Z'), 21, ny)
+    expect(isAtDeadlineHour(closedEarly, ny, 20)).toBe(false)
+  })
+
+  it("answers in the league zone, not the reader's", () => {
+    // 20:00 in New York is 01:00 in London: the same instant, and only one of the two
+    // answers is the one the note is about.
+    const deadline = deadlineAfter(at('2027-01-04T15:00:00Z'), 3, ny, 20)
+    expect(isAtDeadlineHour(deadline, ny, 20)).toBe(true)
+    expect(isAtDeadlineHour(deadline, 'Europe/London', 20)).toBe(false)
   })
 })
