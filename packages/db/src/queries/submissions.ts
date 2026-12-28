@@ -9,7 +9,15 @@
 import { and, asc, eq, inArray, isNotNull, ne, sql } from 'drizzle-orm'
 import { canWithdrawSubmission } from '@movie-league/core'
 import type { Db } from '../client'
-import { films, rounds, seasons, submissions, type FilmRow, type SubmissionRow } from '../schema'
+import {
+  films,
+  profiles,
+  rounds,
+  seasons,
+  submissions,
+  type FilmRow,
+  type SubmissionRow,
+} from '../schema'
 
 /** A write refused by a rule this module owns, as opposed to one the database caught. */
 export class SubmissionError extends Error {
@@ -27,6 +35,12 @@ export interface FilmInput {
   readonly backdropPath: string | null
   readonly director: string | null
   readonly leadActor: string | null
+  /**
+   * TMDB's billed cast, capped at `castCachedPerFilm`. `leadActor` is its first entry
+   * and the CHECK `films_lead_actor_is_top_billed` keeps the two from disagreeing --
+   * one is a rule's input and the other is a card's content, but they are one fact.
+   */
+  readonly topCast: readonly string[]
   readonly collectionId: number | null
   readonly collectionName: string | null
   readonly trailerKey: string | null
@@ -35,16 +49,18 @@ export interface FilmInput {
 /**
  * Write a film into the cache, or refresh the one that is there.
  *
- * An upsert rather than an insert because every submission of a film goes through here,
- * and TMDB's data moves -- a trailer appears, a runtime is corrected. `cached_at` is
- * reset so a later milestone can age the cache out without having to guess.
+ * An upsert rather than an insert because TMDB's data moves -- a trailer appears, a
+ * runtime is corrected, a cast is filled in. The route reaches this a second time for
+ * the same film only once `filmCacheIsStale` says so; before M6 it never did, and the
+ * conflict branch was reachable in production only by two members racing on one
+ * uncached film. `cached_at` is what that staleness rule reads.
  *
  * `now` is a parameter, like every other write in this package. `cached_at` is the
  * column a cache-ageing rule will read, and a `new Date()` here would be the one write
  * in the app the fake clock could not reach.
  */
 export async function cacheFilm(db: Db, film: FilmInput, now: Date): Promise<FilmRow> {
-  const values = { ...film, cachedAt: now }
+  const values = { ...film, topCast: [...film.topCast], cachedAt: now }
 
   const [row] = await db
     .insert(films)
@@ -236,6 +252,24 @@ export async function listPlayedTmdbIds(
   return rows.map((row) => row.tmdbId)
 }
 
+/**
+ * Just the tmdb ids in a round, ascending.
+ *
+ * For callers that need to know whether a film is in a round and nothing else -- the
+ * where-to-watch route is the case. `listRoundSubmissions` would answer too, but it
+ * joins `films` and carries `user_id`, and a route that has no business with either
+ * should not be holding both to ask a yes-or-no question.
+ */
+export async function listRoundTmdbIds(db: Db, roundId: string): Promise<number[]> {
+  const rows = await db
+    .select({ tmdbId: submissions.tmdbId })
+    .from(submissions)
+    .where(eq(submissions.roundId, roundId))
+    .orderBy(asc(submissions.tmdbId))
+
+  return rows.map((row) => row.tmdbId)
+}
+
 /** How many films are in a round. The withdrawal rule and the UI both ask. */
 export async function countSubmissions(db: Db, roundId: string): Promise<number> {
   const [tally] = await db
@@ -244,6 +278,36 @@ export async function countSubmissions(db: Db, roundId: string): Promise<number>
     .where(eq(submissions.roundId, roundId))
 
   return tally?.films ?? 0
+}
+
+export interface SubmitterName {
+  readonly submissionId: string
+  readonly userId: string
+  readonly displayName: string
+}
+
+/**
+ * Who picked what, by name.
+ *
+ * **Finalised rounds only.** SPEC.md § Visibility rule 2 makes submitter identity a
+ * security property until `round_results` is written, and `submittersAreVisible` in
+ * core is the predicate a caller must ask first. It is a separate function from
+ * `listRoundSubmissions` rather than a join added to it for exactly that reason: the
+ * lineup every member reads during `watching` goes through the other one, and the two
+ * shapes should not be one copy-paste apart.
+ */
+export async function listRoundSubmitters(db: Db, roundId: string): Promise<SubmitterName[]> {
+  const rows = await db
+    .select({
+      submissionId: submissions.id,
+      userId: submissions.userId,
+      displayName: profiles.displayName,
+    })
+    .from(submissions)
+    .innerJoin(profiles, eq(submissions.userId, profiles.id))
+    .where(eq(submissions.roundId, roundId))
+
+  return rows
 }
 
 /** The films named by a set of tmdb ids, for the overlap check. */

@@ -10,6 +10,7 @@ export {
   roundStatus,
   schema,
   submissions,
+  watches,
   seasons,
   seasonStatus,
   type LeagueMemberRow,
@@ -23,6 +24,7 @@ export {
   type SeasonRow,
   type SeasonStatus,
   type SubmissionRow,
+  type WatchRow,
 } from './schema'
 export {
   createLeague,
@@ -41,14 +43,25 @@ export {
   listFilms,
   listPlayedTmdbIds,
   listRoundSubmissions,
+  listRoundSubmitters,
+  listRoundTmdbIds,
   putSubmission,
   SubmissionError,
   withdrawSubmission,
   type FilmInput,
   type PutSubmissionInput,
   type SubmissionWithFilm,
+  type SubmitterName,
   type WithdrawOutcome,
 } from './queries/submissions'
+export {
+  listMyWatches,
+  listRoundWatches,
+  putWatch,
+  WatchError,
+  type PutWatchInput,
+  type WatchWithWatcher,
+} from './queries/watches'
 export {
   commissionerLeave,
   countActiveMembers,

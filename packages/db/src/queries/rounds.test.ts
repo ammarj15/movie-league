@@ -43,14 +43,27 @@ const at = (iso: string) => new Date(iso)
 
 /** The three films the early-close tests put in a round. Only the ids matter here. */
 const catalogue = [
-  { tmdbId: 949, title: 'Heat', director: 'Michael Mann', leadActor: 'Al Pacino' },
+  {
+    tmdbId: 949,
+    title: 'Heat',
+    director: 'Michael Mann',
+    leadActor: 'Al Pacino',
+    topCast: ['Al Pacino', 'Robert De Niro'],
+  },
   {
     tmdbId: 238,
     title: 'The Godfather',
     director: 'Francis Ford Coppola',
     leadActor: 'Marlon Brando',
+    topCast: ['Marlon Brando', 'Al Pacino'],
   },
-  { tmdbId: 7968, title: 'Ronin', director: 'John Frankenheimer', leadActor: 'Robert De Niro' },
+  {
+    tmdbId: 7968,
+    title: 'Ronin',
+    director: 'John Frankenheimer',
+    leadActor: 'Robert De Niro',
+    topCast: ['Robert De Niro', 'Jean Reno'],
+  },
 ]
 
 /** One member's pick, cached film and all, at a given instant. */

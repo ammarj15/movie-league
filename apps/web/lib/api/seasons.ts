@@ -28,6 +28,8 @@ import {
   type SeasonRow,
   type SubmissionWithFilm,
 } from '@movie-league/db'
+import { serialiseFilm } from '@/lib/api/films'
+import { buildLineup, type LineupFilm } from '@/lib/api/watching'
 import { getDb } from '@/lib/db'
 import { now } from '@/lib/clock'
 import { isUuid, notFound, unauthorized } from '@/lib/api/respond'
@@ -44,22 +46,22 @@ export interface RoundViewerFacts {
   readonly submissionCount: number
   readonly activeMembers: number
   readonly mySubmission: SubmissionWithFilm | null
+  /**
+   * The revealed lineup, `null` while there is nothing to reveal, and `undefined` when
+   * this projection does not carry one at all.
+   *
+   * The three states are distinct on purpose. `null` is a redaction a client can
+   * render around -- "the lineup is not out yet" -- and `undefined` drops the key from
+   * the response entirely, which is how the league page's round summary says "ask the
+   * round for this". Sending `null` for both would have a client reading
+   * `GET /api/leagues/:id` believe a finalised round's lineup was being withheld.
+   *
+   * Built by `buildLineup`, which is the only thing that may build it: the phase gates
+   * for SPEC.md § Visibility rules 2 and 3 live there, and a second construction of
+   * this shape would be a second copy of them.
+   */
+  readonly lineup: readonly LineupFilm[] | null | undefined
 }
-
-/** A film, as a member may see it. Everything here came from TMDB. */
-export const serialiseFilm = (film: SubmissionWithFilm['film']) => ({
-  tmdbId: film.tmdbId,
-  title: film.title,
-  releaseYear: film.releaseYear,
-  runtime: film.runtime,
-  overview: film.overview,
-  posterPath: film.posterPath,
-  backdropPath: film.backdropPath,
-  director: film.director,
-  leadActor: film.leadActor,
-  collectionName: film.collectionName,
-  trailerKey: film.trailerKey,
-})
 
 /**
  * The caller's own submission.
@@ -78,9 +80,10 @@ export const serialiseMySubmission = (submission: SubmissionWithFilm) => ({
 /**
  * A round, as a member may see it at this phase.
  *
- * Note what is **not** here: anything about who submitted what. SPEC.md § Visibility
- * rule 2 makes submitter identity a security property rather than a UX one. M6 adds the
- * revealed lineup to this shape; it does not add a `userId`.
+ * Note what is **not** here: anything about who submitted what, until the round has
+ * finalised. SPEC.md § Visibility rule 2 makes submitter identity a security property
+ * rather than a UX one, and `buildLineup` is where that gate lives -- `lineup` arrives
+ * from it already redacted, and nothing in this function may add to it.
  */
 export const serialiseRound = (
   round: RoundRow,
@@ -118,8 +121,20 @@ export const serialiseRound = (
   submissionCount: viewer.submissionCount,
   activeMembers: viewer.activeMembers,
   mySubmission: viewer.mySubmission === null ? null : serialiseMySubmission(viewer.mySubmission),
+  // Spread rather than assigned, so `undefined` omits the key instead of serialising
+  // to the same `null` that means "redacted".
+  ...(viewer.lineup === undefined ? {} : { lineup: viewer.lineup }),
 })
 
+/**
+ * The league's current round, for the league page's panel.
+ *
+ * No lineup at all -- the key is absent rather than null. The panel is a summary and
+ * links to the round, which is where the films are, and not building one keeps the
+ * league page off queries it would not render. `undefined` says "not in this
+ * projection"; `null` would say "withheld", which is a different thing and is what a
+ * finalised round's absent lineup would otherwise look like.
+ */
 export const serialiseCurrentRound = (
   current: CurrentRound,
   mySubmission: SubmissionWithFilm | null,
@@ -128,6 +143,7 @@ export const serialiseCurrentRound = (
     submissionCount: current.submissionCount,
     activeMembers: current.activeMembers,
     mySubmission,
+    lineup: undefined,
   })
 
 export const serialiseSeason = (season: SeasonRow) => ({
@@ -233,16 +249,22 @@ export async function readRoundForMember(
     activeMembers,
   }
 
+  // Derived once and reused. The lineup's visibility is a function of the phase, so
+  // deriving it a second time for `buildLineup` would be two answers to one question
+  // with a deadline potentially in between them.
+  const phase = roundPhase(state, instant)
+
   return {
     league,
     actorIsCommissioner: league.myRole === 'commissioner',
     round: found.round,
-    phase: roundPhase(state, instant),
+    phase,
     schedule: effectiveDeadlines(state, instant),
     viewer: {
       submissionCount: submittedAt.length,
       activeMembers,
       mySubmission: await getMySubmission(db, found.round.id, userId),
+      lineup: await buildLineup(db, found.round.id, phase, userId),
     },
     now: instant,
   }

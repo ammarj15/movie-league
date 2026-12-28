@@ -28,6 +28,7 @@ const tables = [
   'rounds',
   'films',
   'submissions',
+  'watches',
 ] as const
 
 const seedProfile = async (id: string, displayName: string) => {

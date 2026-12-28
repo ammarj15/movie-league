@@ -81,6 +81,10 @@ export async function POST(request: Request, context: Context): Promise<Response
           submissionCount: 0,
           activeMembers: league.memberCount,
           mySubmission: null,
+          // An appended round is `scheduled` and holds no films at all. `null` is
+          // right here rather than `undefined`: this IS a round response, and the
+          // lineup really is being withheld because the phase withholds it.
+          lineup: null,
         },
       ),
     })

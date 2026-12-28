@@ -419,6 +419,108 @@ function wait for M7/M8, which own ballots — PLAN already puts the trigger in 
 round response during `watching` and `voting` — including checking the raw JSON, not just
 the typed shape. Screenshots of the lineup and a film card, mobile and desktop.
 
+**Status: DONE.** Verified against the live Supabase project, driving the real UI with a real
+TMDB key.
+
+- `pnpm verify` green at 766 tests, up from 693 at the end of M5.
+- `next build` clean, with `/api/rounds/[id]/watches/[sid]` and
+  `/api/rounds/[id]/films/[tmdbId]/providers` registered. `pnpm check:bundle` reports
+  "checked 17 client files for 8 secrets: none present".
+- Migration 0005 applied to the live project. `watches` arrived with RLS on, zero policies,
+  and `anon`/`authenticated` holding no grant of any kind — M1's revoked **default
+  privileges** holding for the third milestone running.
+- **The backfill is tested rather than asserted.** 0005 adds `films.top_cast` and a CHECK
+  comparing it to `lead_actor`, so without the `UPDATE` between them the constraint rejects
+  every film the cache already held. The live project's `films` table happened to be empty,
+  which is luck; `migrations.test.ts` applies 0000–0004, seeds two films, then applies 0005,
+  and two of its three cases fail when the `UPDATE` line is removed.
+- **The security property, proven on live data.** With three real films in a `watching`
+  round, `GET /api/rounds/:id` was fetched from the signed-in browser and the raw body
+  searched for every member's uuid and every display name: none present, 3,553 bytes. A
+  reaction written by another member against *my own* film did not appear to me, while my
+  own reaction did. Then the round was finalised directly and the same request returned
+  "Picked by Grace" and the reactions attributed by name — both halves watched to turn on.
+- **The ordering rule, on real data.** The films arrived Vertigo, Cape Fear, The Godfather
+  and were served Cape Fear, The Godfather, Vertigo. Arrival order and alphabetical order
+  disagree in the fixture on purpose; the league page had been printing "1 of 3 films in"
+  as each one landed, which is what makes arrival order a leak rather than a detail.
+- **Where to watch, live from TMDB.** Cape Fear came back with YouTube TV under Streaming
+  and five services each under Rent and Buy, in US, with "Streaming data from JustWatch"
+  and TMDB's deep link beside it — which their terms for that endpoint specifically require.
+- Screenshots at 375px and desktop: the revealed lineup, a film card with providers open,
+  the mark-watched form, and the finalised reveal naming submitters and reactions. The
+  375px captures again use a same-origin 375×812 iframe, since Chrome will not size a
+  window below ~614px on macOS.
+- All fixtures removed afterwards; the live database is back to the single league and
+  single member M5 left it with.
+
+**Two bugs only the live run could find**, both fixed and re-proven there:
+
+- **SPEC's own placeholder was cut off at 375px.** § Watch fixes the wording — "One line is
+  plenty — even just 'watched'. If you haven't seen it, leave this blank." — and as a
+  `placeholder` on a 273px input it renders as "One line is plenty — even just 'watche".
+  The half that disappears is the half explaining how to say you have *not* seen the film.
+  It is now a hint under the field, verbatim and wrapping, with the placeholder reduced to
+  "watched". Second bug of this shape in two milestones after M5's warning below twenty
+  search results, and DECISIONS.md now names the general form: *copy that is in the DOM is
+  not copy that is on the screen.*
+- **The reveal printed the reader's own reaction twice**, once as "You watched this — …"
+  and again in the revealed list two lines below. The watch control now disappears once
+  the reactions no longer have to be hidden.
+
+**The pre-review subagent found twelve more, and could not find a leak.** It went at the
+visibility property from the API, the ordering, the status codes, the search and providers
+proxies, the RSC payload and the grants, and reported no route by which a submitter or a
+reaction escapes before finalisation. What it did find:
+
+- **The film cache was write-once.** `cacheFilm` is an upsert and three comments said a
+  film picked again is re-cached — but the only call site runs on a cache *miss*, so a
+  film was fetched once and never again. `cached_at` never moved, the upsert branch was
+  reachable in production only by two members racing on one uncached film, and every
+  pre-M6 row would have kept its one-name backfilled cast forever, quietly short of
+  SPEC's "cast". A film older than `config.filmCacheDays` is now refetched by the next
+  member to pick it, and a refresh that fails serves the cached row rather than refusing
+  the pick — which is what § Edge cases already said should happen.
+- **`config.reactionMaxLength` did not exist.** The docs amendment named it; the constant
+  was a loose export in `watch.ts`. It is in `config` now, beside `castCachedPerFilm`,
+  which is what CLAUDE.md asks for.
+- **SPEC still mandated the placeholder the 375px fix had just replaced** — the one line
+  this milestone amended SPEC five times and missed the sixth.
+- **The field's `maxLength` and the server disagreed about what a character is.** HTML
+  counts UTF-16 units and `validateReaction` counts code points, so core's own test
+  asserting 140 emoji are fine described something the shipped field stopped at 70. The
+  attribute is gone and the count beside it is the server's rule.
+- **A cancelled round was told "voting has closed"**, which is true of no cancelled round.
+- **`lineup: null` meant two things** — "redacted" on a round response and "not in this
+  projection" on the league page's summary. The second is now an absent key.
+- **Nothing stopped a future page importing the two revealing queries.** `listRoundSubmitters`
+  and `listRoundWatches` are exported from `@movie-league/db`, and pages may call that
+  package directly, so the comment on them was the only guard. `client-boundary.test.ts`
+  now pins both to `lib/api/watching.ts`.
+- **A migration test asserted less than its name claimed.** "Creates the unique before the
+  table that needs it" only checked the constraint existed afterwards — which every other
+  test in the package would also have failed to do if the order regressed. It now rebuilds
+  the broken order and asserts Postgres rejects it.
+- The where-to-watch route built the whole lineup, film join and user ids included, to
+  answer one yes-or-no question against M1's `max: 1` pool; four smaller notes on comments
+  and a caption that inferred "is finalised" from the first entry.
+
+**Three places this milestone went beyond SPEC.md**, each amended there and argued in
+DECISIONS.md: the lineup is ordered **by title**, because `created_at` is arrival order and
+arrival order has been public on the league page since M4; a member **cannot mark their own
+film watched**, which SPEC never said but `votes` already CHECKs the equivalent of; and
+`films` gains **`top_cast`**, because § Watch asks a card for "cast" and the data model only
+carried the overlap rule's single `lead_actor`. A CHECK ties the two together.
+
+**The reveal side is implemented, not deferred.** Nothing can reach `finalised` until M8
+writes `round_results`, but `submittersAreVisible` is keyed on the status rather than on the
+clock, so a test can set it and watch the rule turn off. "Hidden until finalised" asserted
+only in the hiding direction is satisfied by an endpoint that returns nothing at all.
+
+**Deferred, with reasons:** watch counts per film are not shown — nothing in SPEC asks for
+them and the closest thing it does say is that reactions stay hidden, so the smallest
+surface wins. There is no `DELETE` on a watch, matching § API outline exactly.
+
 ---
 
 ## M7 — Voting

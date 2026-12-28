@@ -4,6 +4,8 @@ import { getSessionUserId } from '@/lib/auth'
 import { now } from '@/lib/clock'
 import { readRoundForMember, serialiseRound } from '@/lib/api/seasons'
 import { TmdbAttribution } from '@/app/tmdb-attribution'
+import { canRecordWatch, submittersAreVisible } from '@movie-league/core'
+import { Lineup } from './lineup'
 import { SubmissionPanel } from './submission-panel'
 
 /**
@@ -11,7 +13,9 @@ import { SubmissionPanel } from './submission-panel'
  *
  * `GET /api/rounds/:id` and this page go through the same `readRoundForMember`, so the
  * phase a member reads here and the phase the API will enforce against their next
- * request cannot disagree. M6 adds the revealed lineup below the panel; M7 the ballot.
+ * request cannot disagree -- including the redaction, since the lineup rendered below
+ * is the one the API built and not a second reading of the same rows. M7 adds the
+ * ballot.
  */
 export default async function RoundPage({ params }: { params: Promise<{ id: string }> }) {
   const userId = await getSessionUserId()
@@ -59,6 +63,22 @@ export default async function RoundPage({ params }: { params: Promise<{ id: stri
         </section>
       )}
 
+      {/*
+        Null means there is no lineup to show yet, not an empty one -- the API's
+        redaction, not a decision taken here. A page that rendered "no films" over a
+        hidden lineup would be its own kind of lie. `!= null` rather than `!== null`
+        because `serialiseRound` also omits the key entirely in the league page's
+        projection, and this page should render nothing in both cases.
+      */}
+      {view.lineup != null && (
+        <Lineup
+          roundId={round.id}
+          films={view.lineup}
+          canReact={canRecordWatch(phase)}
+          revealed={submittersAreVisible(phase)}
+        />
+      )}
+
       {/* SPEC.md § Out of scope: round chat is v2, and the round view carries the note. */}
       <p className="text-xs opacity-40">Round chat is coming in v2.</p>
 
@@ -71,7 +91,8 @@ export default async function RoundPage({ params }: { params: Promise<{ id: stri
 const whatIsHappening = (phase: string): string =>
   ({
     scheduled: 'This round has not opened yet.',
-    watching: 'The lineup is out. Film cards and reactions arrive in the next milestone.',
+    watching:
+      'The lineup is out. Watch what you can and leave a line on each one; voting opens when the window closes.',
     voting: 'Voting is open. The ballot arrives in a later milestone.',
     awaiting_finalisation: 'Voting has closed. Results are being counted.',
     finalised: 'This round is done.',

@@ -130,6 +130,28 @@ describe('the client boundary', () => {
     expect(readers.map((path) => path.replace(/^.*\/apps\/web\//u, ''))).toEqual(['lib/env.ts'])
   })
 
+  it('reads the two revealing queries in exactly one place', () => {
+    // Not a client-boundary rule, but the same shape of rule and the same walker.
+    //
+    // `listRoundSubmitters` and `listRoundWatches` are the only two queries in the
+    // app that put a member's NAME beside a film, and SPEC.md § Visibility rules 2
+    // and 3 say neither may be answered before a round finalises. `buildLineup` asks
+    // `submittersAreVisible` first; nothing else may ask at all. Both are exported
+    // from `@movie-league/db`, and DECISIONS.md § "Pages read through the query
+    // layer" lets a Server Component call that package directly -- so one future page
+    // importing either is an unredacted reveal, with no type error and no test
+    // failure. This is what makes the comment on those functions enforceable.
+    for (const query of ['listRoundSubmitters', 'listRoundWatches']) {
+      const readers = files
+        .filter((path) => new RegExp(`\\b${query}\\b`, 'u').test(read(path)))
+        .map((path) => path.replace(/^.*\/apps\/web\//u, ''))
+
+      expect(readers, `${query} must be reached only through buildLineup`).toEqual([
+        'lib/api/watching.ts',
+      ])
+    }
+  })
+
   it('never puts a secret behind a NEXT_PUBLIC_ name', () => {
     // NEXT_PUBLIC_ is the one prefix Next inlines into the bundle, so a secret given
     // one is published by definition, whatever else the code does.

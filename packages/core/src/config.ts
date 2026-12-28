@@ -47,6 +47,30 @@ export const watchingDays = 21
 export const votingDays = 4
 export const deadlineHourLocal = 20
 
+/**
+ * How many of TMDB's billed cast we keep, for the film card SPEC.md § Watch describes.
+ * Four names is what fits beside a poster at 375px; the rest is a page of credits.
+ */
+export const castCachedPerFilm = 4
+
+/**
+ * A reaction is one line. Long enough for a sentence, short enough that it sits beside
+ * a film on results night without pushing the table around -- which is where every
+ * reaction in a round is rendered at once.
+ */
+export const reactionMaxLength = 140
+
+/**
+ * How long a cached film is trusted before the next member to pick it refetches it.
+ *
+ * TMDB's data does move -- a trailer appears, a runtime is corrected, a cast is
+ * filled in -- but not weekly, and a film picked twice in one evening must not cost
+ * two round trips. Thirty days is also what makes M6's `top_cast` backfill temporary
+ * rather than permanent: a pre-M6 row carrying one name is refreshed into a real cast
+ * the next time anybody picks it.
+ */
+export const filmCacheDays = 30
+
 /** A short round extends by this much, repeatedly, until the backstop caps it. */
 export const extensionIncrementDays = 3
 export const backstopDays = 30
@@ -67,6 +91,9 @@ export const config = {
   watchingDays,
   votingDays,
   deadlineHourLocal,
+  castCachedPerFilm,
+  reactionMaxLength,
+  filmCacheDays,
   extensionIncrementDays,
   backstopDays,
 } as const

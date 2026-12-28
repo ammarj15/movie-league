@@ -74,14 +74,32 @@ a conservation check (points awarded must equal points received).
    the last member submits, the lineup is revealed and no pick can change.
 
 ### Watch
-1. Once submissions close, the full lineup is revealed — **films only, no names attached**.
+1. Once submissions close, the full lineup is revealed — **films only, no names attached**,
+   and **ordered by title**. The obvious order is the order the films arrived in, which is
+   exactly the order the league page has been publishing as a counter all week; see
+   visibility rule 2 and DECISIONS.md.
 2. Each film card shows poster, synopsis, year, runtime, director, cast, trailer, and
-   where to stream it in the member's region.
+   where to stream it in the member's region. The streaming answer is **fetched live per
+   region** and never cached — it changes weekly and differs per country — and TMDB's
+   terms for it require attributing the data to **JustWatch** specifically.
 3. Marking a film watched requires a one-line reaction. The text is mandatory — a blank or
    whitespace-only reaction is rejected, and leaving it blank simply means no watch is
    recorded, i.e. you haven't seen it.
-   Placeholder: *"One line is plenty — even just 'watched'. If you haven't seen it, leave this blank."*
-4. Reactions are private until results publish, and editable until voting closes.
+   This sentence is required beside the field, word for word: *"One line is plenty — even
+   just 'watched'. If you haven't seen it, leave this blank."* It is **not** the input's
+   placeholder, which is where M6 first put it: at 375px a placeholder truncates, and the
+   half that disappears is the half explaining how to say you have not seen the film. It is
+   a hint under the field, which wraps; the placeholder is the short *"watched"*.
+4. Reactions are private until results publish, and editable until voting closes. Those are
+   two different instants: a round sits in `awaiting finalisation` between them, so the
+   lineup there shows the films and still hides the people.
+5. A member cannot mark **their own** film watched. Added in M6; see § Data model.
+6. The reaction text is normalised before storage — trimmed, with whitespace runs collapsed
+   to a single space, so the newlines a field lets through cannot make a "one-line" reaction
+   two lines — and capped at `config.reactionMaxLength`, counted in **code points**, so an
+   emoji is the one character the member typed. The field deliberately carries no HTML
+   `maxlength`: that counts UTF-16 units and would stop them at half as many emoji as the
+   server accepts.
 
 ### Vote
 1. Voting opens. Member drags their watched films into rank order.
@@ -754,8 +772,17 @@ rounds              id, season_id, index, prompt (nullable until set),
                     -- week already burnt off its submission window.
 
 films               tmdb_id (PK), title, release_year, runtime, overview,
-                    poster_path, backdrop_path, director, lead_actor,
+                    poster_path, backdrop_path, director, lead_actor, top_cast,
                     collection_id, collection_name, trailer_key, cached_at
+                    -- top_cast is TMDB's billing order, capped at config.castCachedPerFilm,
+                    -- added in M6 because § Watch puts "cast" on the film card and
+                    -- lead_actor is one name. A CHECK keeps lead_actor equal to
+                    -- top_cast[1]: one is the overlap warning's input and the other is
+                    -- the card's content, but they are the same fact, and a refreshed
+                    -- cache must not warn about an actor the card does not list.
+                    -- Watch providers ("where to stream it") are deliberately NOT here.
+                    -- They are a property of the film AND a region AND a week, so they
+                    -- are fetched live per request -- see § Watch step 2.
                     -- server-side TMDB cache; never fetched from the browser.
                     -- collection_name is stored as well as the id because the overlap
                     -- warning NAMES the collection, and a CHECK keeps the two present
@@ -773,10 +800,27 @@ submissions         id, round_id, user_id, tmdb_id → films, created_at, update
 
 watches             id, round_id, user_id, submission_id, reaction (text), created_at
                     UNIQUE (round_id, user_id, submission_id)
+                    FOREIGN KEY (submission_id, round_id)
+                      REFERENCES submissions (id, round_id) ON DELETE CASCADE
+                    CHECK  btrim(reaction) <> ''
                     -- A watch row means "I watched this". reaction is NOT NULL and must
                     -- be non-empty after trimming -- the API rejects a blank string
-                    -- rather than storing it. "Leave this blank" in the placeholder
-                    -- means "don't create a watch row at all", i.e. you haven't seen it.
+                    -- rather than storing it, and the CHECK is what makes the empty row
+                    -- unrepresentable. "Leave this blank" in the placeholder means
+                    -- "don't create a watch row at all", i.e. you haven't seen it.
+                    -- The foreign key is COMPOSITE, which is why `submissions` also
+                    -- carries a unique on (id, round_id). Without it `round_id` here is
+                    -- an unchecked claim, and a reaction to one round's film could be
+                    -- filed under another round -- where results night would read it.
+                    -- `created_at` is when the member watched the film and does NOT
+                    -- move when they edit the line; editing a typo is not watching it
+                    -- again. There is no DELETE: SPEC's API outline lists the PUT
+                    -- alone, and a blank reaction is a refusal rather than an un-watch,
+                    -- so clearing the box cannot silently undo a watch. M6.
+                    -- A member may NOT mark their OWN film watched -- 403. SPEC did not
+                    -- say so; `votes` already CHECKs the equivalent, a reaction cannot
+                    -- mean "I have seen this" for a film you chose, and results night
+                    -- would render it as talking to yourself. See DECISIONS.md. M6.
 
 votes               id, round_id, voter_id, submission_id, rank (int)
                     UNIQUE (round_id, voter_id, submission_id)
@@ -888,7 +932,16 @@ PUT    /api/rounds/:id/submission     create or change my pick. The overlap warn
                                       Acknowledging never buys past the two real blocks.
 DELETE /api/rounds/:id/submission     withdraw; blocked once the round has 3 submissions
 
-PUT    /api/rounds/:id/watches/:sid   mark watched + reaction
+PUT    /api/rounds/:id/watches/:sid   mark watched + reaction. The same call edits it, and
+                                      there is no DELETE. 403 on your own film; 404 -- not
+                                      400 -- for a submission that is not in this round,
+                                      since a submission id is what the hidden lineup is
+                                      keyed by; 400 on a blank reaction.
+GET    /api/rounds/:id/films/:tmdbId/providers?region=
+                                      where to watch one film, live from TMDB. The film
+                                      must be in THIS round's revealed lineup, so the
+                                      proxy cannot be spent on anything else and cannot
+                                      answer for a film whose presence is still hidden.
 PUT    /api/rounds/:id/ballot         submit my ranking. FINAL -- a second call is rejected,
                                       not an update. Closes the round if it is the last one.
 GET    /api/rounds/:id/results        403 until finalised
@@ -906,7 +959,9 @@ These are **tested**, not merely intended. See PLAN.md milestone verification.
    result by a non-member returns 404 — not 403, which would confirm the league exists.
 2. **Submitter identity is hidden until the round is finalised.** During `watching` and
    `voting`, the API must not return `submissions.user_id`, nor anything derived from it,
-   nor an ordering that leaks it. This is a **security property, not a UX flourish**: the
+   nor an ordering that leaks it — **the lineup is served alphabetically by title**, because
+   arrival order is public from the "2 of 3 films in" counter and would hand over the whole
+   mapping. This is a **security property, not a UX flourish**: the
    simulation showed a player who can identify the leader's film and rank it last lifts their
    title chances from 29.4% to 36.1%. Hiding submitters is what makes that attack impossible.
 3. **Reactions are hidden until finalised**, for the same reason.
@@ -1000,7 +1055,8 @@ row: a round extending again, the daily nudge for a missing prompt, and — easy
 | Someone joins the last seat twice over | The second is rejected. Capacity is a database trigger that locks the league row, so two simultaneous redemptions cannot both succeed. |
 | Someone tries to join a full league | Rejected with a clear message. |
 | Someone tries to join mid-season | Rejected; roster locked at round 1. |
-| TMDB is down | Search returns a clear error; cached film data continues to serve. |
+| TMDB is down | Search returns a clear error; cached film data continues to serve — including a **refresh** of an already-cached film, which falls back to the cached row rather than refusing the pick. Only a cache miss becomes a 503. |
+| A cached film's data has moved on | A film cached longer ago than `config.filmCacheDays` is refetched by the next member to pick it. Without this a film is fetched once and never again. |
 | Clock skew / scheduler outage | Phase is derived from timestamps, so display stays correct; only email is delayed. |
 
 ---
