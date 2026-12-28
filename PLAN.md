@@ -906,6 +906,57 @@ extension must produce a second email while a re-run of the same extension must 
 skipping ticks entirely leaves every phase, deadline and score correct, including a round past
 its backstop, and only delays mail. Screenshot of a real delivered email. Screenshot of the
 Supabase Cron job.
+
+**Status: code complete and verified against the live project. Two steps need the
+dashboards and are the user's.**
+
+- `pnpm verify` green at 990 tests, up from 910 at the end of M8. `next build` clean, with
+  `/api/internal/tick` registered. `pnpm check:bundle` reports "checked 18 client files for
+  11 secrets: none present" — the list grew by `RESEND_API_KEY` and `EMAIL_FROM`, and
+  `api.resend.com` joined the never-present strings.
+- **Migration 0010 applied to the live project.** `notifications` arrived with RLS on, zero
+  policies, and `anon`/`authenticated` holding no grant of any kind — M1's revoked **default
+  privileges** holding for the sixth milestone running. The enum carries all eleven kinds,
+  `occurrence` is NOT NULL defaulting to `''`, and the table has nothing beyond its primary
+  key and the dedup unique.
+- **The route answers correctly on the live database.** 401 with no header, 401 with a wrong
+  secret, 401 with a secret that is a *prefix* of the right one, and 200 with the real thing:
+  `{"leagues":1,"sent":0,"skipped":0,"deferred":0,"failed":0,"errors":[]}`. The live league
+  has one member and no season, so nothing was due — which is the right answer, and still
+  exercised every read in `readTickLeague`.
+- **A real email was delivered**, through the real Resend adapter, rendered by the real
+  template, to the account address.
+- PLAN's two named tests are in `apps/web/tests/api/tick.test.ts`: a second tick over the same
+  state sends nothing while a second *extension* sends again, and a round played out,
+  finalised by a page load and scored with no tick at all is left byte-identical by one.
+
+**Two bugs only the live run could find, and both were about not being told.**
+
+- **The Resend adapter swallowed every refusal.** Its first real send came back `rejected`
+  and said nothing more; finding out why took a hand-written `curl`, which reported *"the
+  gmail.com domain is not verified"* — `EMAIL_FROM` had been set to a personal mailbox, which
+  Resend can never accept, because nobody can verify gmail.com. The status and Resend's own
+  message now go to the server log. The log and not the response: that body is somebody
+  else's text, and the response travels over HTTP.
+- **Three blank lines above every call to action**, from an empty string joined into a list
+  that was already being joined on blank lines. Invisible in the source, and invisible to
+  every test that asserted with `toContain`. Fifth bug of the shape *what is in the string is
+  not what is on the screen*.
+
+**Still owed, and it needs the dashboards:**
+
+- **The Supabase Cron job itself** — SETUP.md § 8 has the schedule, the URL and the header,
+  and `CRON_SECRET` has been generated into `apps/web/.env.local`. The same value has to
+  reach Vercel's environment variables and the job's `Authorization` header.
+- **A verified sending domain.** Until there is one, `EMAIL_FROM` must be
+  `Movie League <onboarding@resend.dev>`, which delivers only to the account's own address.
+- **A tick that generates its own mail against live data**, which needs three members and a
+  running season on the live project — creating those unattended is a production mutation
+  this milestone declined to make. Everything underneath it is proven: 21 tests drive the
+  real route over real Postgres, and the live run proved the schema, the pooler, the auth
+  check and the delivery.
+- The two screenshots.
+
 ---
 
 ## M10 — End-to-end tests
