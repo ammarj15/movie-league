@@ -81,6 +81,9 @@ export async function POST(request: Request, context: Context): Promise<Response
           submissionCount: 0,
           activeMembers: league.memberCount,
           mySubmission: null,
+          // An appended round is `scheduled` and holds no films at all, so there is
+          // nothing for the lineup to be except absent.
+          lineup: null,
         },
       ),
     })
