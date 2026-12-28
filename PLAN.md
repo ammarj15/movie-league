@@ -665,6 +665,86 @@ under it the moment M8 does. See DECISIONS.md.
 concurrently with finalisation either lands before it and is scored, or is refused. Full-season test asserting
 final standings against hand-computed values. Screenshots of results and leaderboard.
 
+**Status: DONE.** Verified against the live Supabase project, driving the real UI.
+
+- `pnpm verify` green at 910 tests, up from 843 at the end of M7.
+- `next build` clean, with `/api/rounds/[id]/results`, `/api/seasons/[id]/end` and the archive
+  registered. `pnpm check:bundle` reports "checked 18 client files for 8 secrets: none present".
+- Migration 0008 applied to the live project. `round_results` arrived with RLS on, zero
+  policies, and `anon`/`authenticated` holding no grant of any kind — M1's revoked **default
+  privileges** holding for the fifth milestone running. Both CHECKs are there and so is the
+  hand-added `round_results_is_immutable` trigger, which is the only part of 0008 drizzle-kit
+  did not write.
+- **The last ballot finalised the round, in the same request.** A three-member round in
+  `voting` with two ballots already in: the third was cast through the real ranking UI, and
+  the response was the round *finalised* — results published, "Picked by ammar" on the lineup,
+  both reactions revealed, and the arithmetic beside each score. No tick, and nothing wrote a
+  result but the read itself. The scores were SPEC worked example D's exactly: 4, 3, 2, with
+  one round win.
+- **The next round opened at the instant of the finalisation**, not at the voting deadline
+  three days later. In the database, round 2's `opens_at` equals round 1's `finalised_at` to
+  the millisecond. It carried no prompt, so the season correctly stalled in `scheduled`.
+- **`round_results` is immutable on the live database.** `UPDATE round_results SET score = 99`
+  was refused by name.
+- **Ending the season early, on real data.** One counting round is below the champion
+  threshold, so `POST /api/seasons/:id/end` answered 200 with `status: 'abandoned'`,
+  `champion_ids: []`, the standings still published and nobody marked champion — and round 2,
+  which was still `scheduled`, was cancelled with it.
+- Screenshots at 375px and desktop: the results table with its per-voter arithmetic, and the
+  leaderboard with the round-2 panel and the commissioner's controls below it. The 375px
+  captures again use a same-origin 375×812 iframe, since Chrome will not size a window below
+  ~614px on macOS.
+- The fixture league's two extra members, its season, rounds, films, submissions, watches,
+  votes and results were all removed afterwards; the live database is back to the single
+  league and single member M7 left it with.
+
+**One bug only the live run could find, and it is an infrastructure one.** Page loads went
+1.2s → 110s → 2.9min and the app wedged. The database showed a single backend `active` on
+`ClientRead` with a transaction open for 3m37s and **zero ungranted locks** — not a deadlock:
+a transaction abandoned by a render that was aborted mid-stream, holding the instance's only
+connection. `createDb` is `max: 1` by design, and **M8 is the first milestone to open a
+transaction on a GET path** — every other write in this app is behind a POST, PUT, PATCH or
+DELETE, so until now an abandoned read could not hold one. On a phone, "aborted mid-render"
+is just somebody navigating away.
+
+`finaliseRound` now issues `SET LOCAL idle_in_transaction_session_timeout = '15s'` as the
+first statement inside its transaction, so Postgres reaps an abandoned one instead of letting
+it hold the connection. `SET LOCAL` rather than a connection parameter because it is scoped to
+the transaction and issued inside it, which is what survives a transaction-mode pooler —
+**proven against the live pooler**: `15s` inside the transaction, back to `0` the moment it
+commits, so nothing leaks to the next request sharing that connection.
+
+**And two the live render made obvious without failing:**
+
+- **A sentence with its verb missing.** "First place was worth 2 points, and a skipped film 2
+  off your own score" — read perfectly in the source and not at all on the screen. Fourth bug
+  of the shape *copy that is in the DOM is not copy that is on the screen* in three milestones.
+- **The archive linked to itself**, once per season listed, because `Leaderboard` always
+  rendered its "Past seasons" link.
+
+**Three places this milestone went beyond PLAN.md or SPEC.md**, each amended there and argued
+in DECISIONS.md: `awaiting_finalisation` is **no longer observable over HTTP**, because every
+read of a closed round finalises it before answering — the phase is still real and still
+derived, and its redaction is now pinned against the builder rather than a route that cannot
+reach it; the next round is chained from **the finalisation instant** rather than from
+`voting_closes_at`, which SPEC.md said and which is wrong by up to four days for any round
+that closed early; and the past-seasons archive is a **route SPEC.md's API outline did not
+list**.
+
+**On the concurrency test PLAN.md asks for:** PGlite is a single connection, so two
+transactions cannot genuinely overlap and no test in this repository reproduces the instant
+itself. What is asserted instead is both *serialisations* — a ballot that lands first is
+scored, one that arrives after finalisation is refused 409, and `castBallot` called directly,
+with the route's phase check out of the way, is still refused by the `status` it re-reads
+inside its own `FOR UPDATE`. Those are the only two outcomes the shared row lock permits, but
+the claim rests on the lock being on the same row rather than on a test that raced them.
+
+**Deferred, with reasons:** no email — the "results published" and "season ended" notifications
+are M9's, along with the tick that would finalise a round nobody has loaded. The commissioner's
+"End the season now" button was exercised through its route rather than its `window.confirm`,
+which blocks the browser automation; the confirm itself is the same pattern M4 proved on
+cancel-round.
+
 ---
 
 ## M9 — Scheduler and email

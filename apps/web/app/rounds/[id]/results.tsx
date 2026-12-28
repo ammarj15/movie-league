@@ -30,7 +30,7 @@ export function Results({ results }: { results: RoundResults }) {
             ? 'Nobody had anything to rank.'
             : `First place was worth ${results.eligibleFilms} ${
                 results.eligibleFilms === 1 ? 'point' : 'points'
-              }, and a skipped film ${skipPenalty} off your own score.`}
+              }, and every film a member skipped took ${skipPenalty} off their own score.`}
         </p>
       </div>
 

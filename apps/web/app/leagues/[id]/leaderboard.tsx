@@ -17,9 +17,15 @@ import type { StandingsView } from '@/lib/api/standings'
 export function Leaderboard({
   standings,
   leagueId,
+  /**
+   * Whether to offer the archive. False on the archive itself, which otherwise
+   * renders a link to the page it is already on, once per season listed.
+   */
+  linkToArchive = true,
 }: {
   standings: StandingsView
   leagueId: string
+  linkToArchive?: boolean
 }) {
   return (
     <section className="flex flex-col gap-3">
@@ -29,12 +35,14 @@ export function Leaderboard({
           {standings.status === 'complete' && ' · final'}
           {standings.status === 'abandoned' && ' · abandoned'}
         </h2>
-        <Link
-          href={`/leagues/${leagueId}/seasons`}
-          className="text-sm underline underline-offset-4 opacity-70"
-        >
-          Past seasons
-        </Link>
+        {linkToArchive && (
+          <Link
+            href={`/leagues/${leagueId}/seasons`}
+            className="text-sm underline underline-offset-4 opacity-70"
+          >
+            Past seasons
+          </Link>
+        )}
       </div>
 
       <p className="text-sm opacity-70">{summary(standings)}</p>

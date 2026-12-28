@@ -54,7 +54,12 @@ export default async function SeasonsPage({ params }: { params: Promise<{ id: st
 
       {tables.map(({ season, standings }) =>
         standings ? (
-          <Leaderboard key={season.id} standings={standings} leagueId={league.id} />
+          <Leaderboard
+            key={season.id}
+            standings={standings}
+            leagueId={league.id}
+            linkToArchive={false}
+          />
         ) : (
           <section key={season.id} className="flex flex-col gap-1">
             <h2 className="text-lg font-semibold">Season {season.number}</h2>

@@ -21,7 +21,7 @@
  * all in `@movie-league/core`, all pure. This module performs.
  */
 
-import { and, asc, eq } from 'drizzle-orm'
+import { and, asc, eq, sql } from 'drizzle-orm'
 import {
   isDueForFinalisation,
   planRound,
@@ -83,6 +83,21 @@ export interface Finalisation {
  */
 export async function finaliseRound(db: Db, roundId: string, now: Date): Promise<Finalisation> {
   return db.transaction(async (tx) => {
+    // A self-destruct timer on this transaction specifically, and the only one in the
+    // package that has one. M8 made this the first transaction a **GET** can open --
+    // every other write in this app is behind a POST, PUT, PATCH or DELETE -- and the
+    // connection pool is `max: 1` per instance by design (see `createDb`). A render
+    // abandoned mid-transaction, which on a phone is just somebody navigating away,
+    // therefore leaves the instance's only connection inside an open transaction and
+    // every later request queues behind it. The M8 live run produced exactly that:
+    // one abandoned transaction, `ClientRead`, no ungranted locks, and page loads
+    // going 1.2s -> 110s -> 2.9min until the backend was terminated by hand.
+    //
+    // SET LOCAL rather than a connection parameter: it is scoped to this transaction
+    // and is issued *inside* it, so it survives Supabase's transaction-mode pooler,
+    // which does not pass arbitrary startup parameters through.
+    await tx.execute(sql`SET LOCAL idle_in_transaction_session_timeout = '15s'`)
+
     const found = await roundWithZone(tx, roundId, true)
     if (!found) throw new RoundError('no such round')
 

@@ -204,8 +204,23 @@ a column would let a stale column disagree with the clock.
 **Finalisation is lazy and idempotent.** A round whose voting deadline has passed is in
 `awaiting finalisation`. Finalisation is triggered by *whichever comes first*: the scheduler
 tick, or the first request that needs results. Both call the same function, which takes a
-row lock, writes `round_results` and sets `status = 'finalised'`, and is a no-op if already
-finalised. The next round therefore opens on time whether or not the scheduler ran.
+row lock on the **round** row before it reads a single vote, writes `round_results` and sets
+`status = 'finalised'`, and is a no-op if already finalised. The next round therefore opens
+on time whether or not the scheduler ran.
+
+**The lock is the round row specifically**, because that is the row `castBallot` takes. The
+ballot route checks the phase *outside* its transaction, so a ballot can commit microseconds
+after the voting deadline; locking the same row serialises the two, and there are then only
+two outcomes — the ballot lands first and is scored, or finalisation lands first and the
+ballot's own re-read of `rounds.status` refuses it. Locking the season or the league would
+serialise the wrong pair and buy nothing. M8; see DECISIONS.md.
+
+**So `awaiting finalisation` is not observable over HTTP, by construction.** Every read of a
+round in that phase finalises it before answering, which is what "the first request that
+needs results" means. The phase is still real — it is what the database holds between a
+ballot committing and the next request — and it is still what `roundPhase` derives, so the
+redaction rules below apply to it and are tested against it directly. What no member can do
+is *see* it. M8.
 
 **Auto-extension is derived, and must be monotone.** The effective submission deadline is:
 
@@ -775,9 +790,15 @@ rounds              id, season_id, index, prompt (nullable until set),
                     -- status holds ONLY non-derivable states; scheduled/submitting/
                     -- watching/voting are computed from the timestamps. See
                     -- "Phase is derived, not stored".
-                    -- Round N+1's timestamps are written when round N finalises, by
-                    -- chaining from round N's voting_closes_at plus the duration
-                    -- template. They are absolute instants from that moment on, so an
+                    -- Round N+1's timestamps are written -- or REBASED, if the
+                    -- commissioner appended it early -- when round N finalises, by
+                    -- chaining from the instant of that finalisation and not from
+                    -- round N's voting_closes_at. The two differ whenever round N
+                    -- closed early, and SPEC says "the next round opens
+                    -- IMMEDIATELY": chaining from the column would leave the league
+                    -- waiting out a clock nothing is watching. This corrects an
+                    -- earlier wording here; M8 implemented it.
+                    -- They are absolute instants from that moment on, so an
                     -- extension to round N shifts round N+1 only if N+1 has not yet
                     -- been materialised. A round with a null prompt cannot open: the
                     -- season stalls in `scheduled` and the commissioner is emailed
@@ -871,7 +892,14 @@ votes               id, round_id, voter_id, submission_id, rank (int)
 round_results       round_id, user_id, points_received, films_skipped, penalty,
                     score, is_round_winner, finalised_at
                     PK (round_id, user_id)
-                    -- Materialised once at finalisation; history is immutable.
+                    -- Materialised once at finalisation; history is immutable, and
+                    -- a TRIGGER (`round_results_is_immutable`) is what makes that a
+                    -- guarantee rather than a sentence. UPDATE only: DELETE has to
+                    -- stay open because round_id cascades, and blocking it would
+                    -- make a round undeletable. M8.
+                    -- CHECKed non-negative, and a round winner must have scored
+                    -- something -- the row-by-row converse of "a round where
+                    -- everyone scores 0 has no winner".
                     -- A row is written for EVERY active member. All columns are NOT
                     -- NULL. A member who never submitted gets points_received 0,
                     -- films_skipped 0, penalty 0, score 0 -- real zeroes, not nulls.
@@ -941,6 +969,10 @@ DELETE /api/leagues/:id/members/me    COMMISSIONER ONLY: hand over and leave.
 POST   /api/leagues/:id/transfer      commissioner: hand over the role and stay
                                       (before round 1 or between seasons)
 
+GET    /api/leagues/:id/seasons       every season this league has played, newest
+                                      first, each with its final table. The past-seasons
+                                      archive. Added in M8, which is when there was a
+                                      table to archive.
 POST   /api/leagues/:id/seasons       commissioner: configure and start a season.
                                       Requires >= 3 active members. Round 1 opens for
                                       submissions IMMEDIATELY unless `opens_at` is given,
@@ -948,6 +980,10 @@ POST   /api/leagues/:id/seasons       commissioner: configure and start a season
 POST   /api/seasons/:id/rounds        commissioner: append a round mid-season (max 8)
 POST   /api/seasons/:id/end           commissioner: end a season early. Rejected while
                                       the current round is `watching` or `voting`.
+                                      EVERY live round of the season is cancelled, not
+                                      only the current one: a commissioner who appended
+                                      a round leaves a second, and a scheduled round in
+                                      an ended season is one that can never open.
 
 GET    /api/rounds/:id                round detail, redacted by phase
 PATCH  /api/rounds/:id                commissioner: prompt (pre-open only) / deadlines.
