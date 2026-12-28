@@ -66,12 +66,25 @@ export async function castBallot(db: Db, input: CastBallotInput): Promise<VoteRo
 
   return db.transaction(async (tx) => {
     const [round] = await tx
-      .select({ id: rounds.id })
+      .select({ id: rounds.id, status: rounds.status })
       .from(rounds)
       .where(eq(rounds.id, input.roundId))
       .for('update')
       .limit(1)
     if (!round) throw new VoteError('that round no longer exists')
+
+    // The other end of the lock, added in M8. The route checks the PHASE outside this
+    // transaction, so a ballot can arrive microseconds after finalisation began --
+    // DECISIONS.md § "M8 must take the same row lock `castBallot` takes" names the
+    // window. `finaliseRound` locks this same row, so by the time this read runs the
+    // two have serialised, and a `status` that is no longer `active` means the round
+    // was decided without this ballot. Status rather than phase, deliberately: a
+    // phase check here would need the clock and the whole derivation inside a
+    // database call, which is the layering `packages/core` exists to prevent. What
+    // this reads is a stored fact about a completed write.
+    if (round.status !== 'active') {
+      throw new VoteError('this round has closed, and its results are already counted')
+    }
 
     if (await hasVoted(tx, input.roundId, input.voterId)) {
       throw new VoteError('a ballot is final once submitted, and yours is already in')

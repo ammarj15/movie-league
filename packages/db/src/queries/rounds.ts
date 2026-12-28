@@ -3,21 +3,25 @@
  *
  * The phase itself is never stored and never decided here: `roundPhase` in
  * `@movie-league/core` derives it from the timestamps, the submissions and the clock.
- * What this module does is fetch those inputs, and perform the two *materialisations*
- * the derivation implies -- a replacement for a round that expired, and a round the
- * commissioner appended.
+ * What this module does is fetch those inputs, and perform the *materialisations* the
+ * derivation implies -- a replacement for a round that expired, a round the
+ * commissioner appended, and, since M8, the finalisation a closed round is owed.
+ *
+ * The chain itself -- which round is live, where it runs out to, and the insert that
+ * extends it -- lives in `round-chain.ts`, which this module and `results.ts` both
+ * read. See the note at the top of that file for why.
  */
 
-import { and, asc, desc, eq, isNotNull, ne, sql } from 'drizzle-orm'
+import { and, asc, eq, sql } from 'drizzle-orm'
 import {
   canAppendRound,
   canExtendDeadline,
   effectiveDeadlines,
+  isDueForFinalisation,
   planRound,
   roundPhase,
   type RoundPhase,
   type RoundSchedule,
-  type RoundState,
 } from '@movie-league/core'
 import type { Db } from '../client'
 import {
@@ -25,33 +29,21 @@ import {
   roundIndexPerSeasonConstraint,
   roundReplacedOnceConstraint,
 } from '../errors'
-import { leagues, rounds, seasons, submissions, type RoundRow, type SeasonRow } from '../schema'
+import { leagues, rounds, seasons, type RoundRow, type SeasonRow } from '../schema'
 import { countActiveMembers } from './roster'
 import { countBallotedVoters } from './votes'
+import { finaliseRound } from './results'
+import {
+  appendRoundRow,
+  chainEnd,
+  getSubmissionTimes,
+  lastFinalisedRound,
+  nextLiveRound,
+  RoundError,
+  stateOf,
+} from './round-chain'
 
-export class RoundError extends Error {
-  override readonly name = 'RoundError'
-}
-
-/**
- * When each submission in a round arrived, ascending.
- *
- * **Timestamps, not a count.** The auto-extension needs to know when the THIRD film
- * landed and the early close when the LAST one did, so a count would answer neither.
- * One row per member -- the unique on `(round_id, user_id)` says so -- which is what
- * lets the phase function read the Nth entry as "the moment member N picked".
- *
- * This was a seam returning `[]` through M4, because `submissions` did not exist.
- */
-export async function getSubmissionTimes(db: Db, roundId: string): Promise<Date[]> {
-  const rows = await db
-    .select({ createdAt: submissions.createdAt })
-    .from(submissions)
-    .where(eq(submissions.roundId, roundId))
-    .orderBy(asc(submissions.createdAt))
-
-  return rows.map((row) => row.createdAt)
-}
+export { countCountingRounds, getSubmissionTimes, RoundError } from './round-chain'
 
 export interface CurrentRound {
   readonly season: SeasonRow
@@ -78,37 +70,19 @@ export interface CurrentRound {
   readonly suggestedPrompt: string | null
 }
 
-const stateOf = (
-  round: RoundRow,
-  timeZone: string,
-  submittedAt: readonly Date[],
-  activeMembers: number,
-  ballotsCast: number,
-): RoundState => ({
-  status: round.status,
-  prompt: round.prompt,
-  timeZone,
-  activeMembers,
-  ballotsCast,
-  times: {
-    opensAt: round.opensAt,
-    submissionClosesAt: round.submissionClosesAt,
-    votingOpensAt: round.votingOpensAt,
-    votingClosesAt: round.votingClosesAt,
-    originalSubmissionDeadline: round.originalSubmissionDeadline,
-  },
-  submittedAt,
-})
-
 /**
- * The round a league is on, with its derived phase -- materialising a replacement if
- * the round it was on has expired.
+ * The round a league is on, with its derived phase -- materialising whatever the
+ * derivation says is owed before answering.
  *
- * SPEC.md § "The replacement round is materialised lazily", on the same
- * whichever-comes-first rule as finalisation: the scheduler tick, or the first request
- * that needs the league's current round. Without it, a derived `expired` round leaves
- * the season with nothing to open, and the guarantee that a missing scheduler changes
- * nothing would be false.
+ * Two lazy materialisations, on the same whichever-comes-first rule: the scheduler
+ * tick, or the first request that needs the league's current round.
+ *
+ * - a round derived as **expired** gets its replacement, because otherwise the season
+ *   has nothing to open and the guarantee that a missing scheduler changes nothing
+ *   would be false;
+ * - a round derived as **awaiting finalisation** gets finalised, because the request
+ *   that needs the league's current round is also the request that needs the standings
+ *   -- SPEC.md § "Finalisation is lazy and idempotent".
  *
  * Returns null when the league has no running season, which is the ordinary state of a
  * league before its first one and between seasons.
@@ -117,6 +91,12 @@ export async function resolveCurrentRound(
   db: Db,
   leagueId: string,
   now: Date,
+  /**
+   * Internal. One retry after a finalisation, which has moved the league on to a
+   * different round; a second would mean finalising opened a round that was itself
+   * immediately due, which cannot happen -- a round that has just opened has no films.
+   */
+  attempt = 0,
 ): Promise<CurrentRound | null> {
   const [found] = await db
     .select({ season: seasons, timeZone: leagues.timeZone })
@@ -127,7 +107,7 @@ export async function resolveCurrentRound(
   if (!found) return null
 
   const { season, timeZone } = found
-  const round = await latestLiveRound(db, season.id)
+  const round = (await nextLiveRound(db, season.id)) ?? (await lastFinalisedRound(db, season.id))
   if (!round) return null
 
   // The roster size is an input to the phase now, because `submitting` ends the moment
@@ -141,6 +121,14 @@ export async function resolveCurrentRound(
   const ballotsCast = await countBallotedVoters(db, round.id)
   const state = stateOf(round, timeZone, submittedAt, activeMembers, ballotsCast)
   const phase = roundPhase(state, now)
+
+  // The write the derivation says is owed, then read the league again -- it is on a
+  // different round now, and possibly on no round at all, because finalising the last
+  // one ends the season.
+  if (isDueForFinalisation(phase) && attempt === 0) {
+    await finaliseRound(db, round.id, now)
+    return resolveCurrentRound(db, leagueId, now, 1)
+  }
 
   if (phase !== 'expired') {
     return {
@@ -188,95 +176,6 @@ async function replacedPrompt(db: Db, round: RoundRow): Promise<string | null> {
 }
 
 /**
- * The round a season is actually on: the **lowest**-indexed round that is still live.
- *
- * Lowest, not highest. Rounds are chained and never overlap -- SPEC.md § Round lifecycle:
- * "A league has at most one active round at any time" -- so the current round is the
- * earliest one that has not been cancelled, replaced or finalised. Taking the highest
- * index instead means a commissioner pressing "add a round" mid-season abandons the round
- * the league is playing and opens two at once.
- *
- * When every round is finalised there is no live one; the last finalised round is returned
- * so the league still has something to show. M8, which owns finalisation and chaining,
- * decides what comes after it.
- */
-async function latestLiveRound(db: Db, seasonId: string): Promise<RoundRow | null> {
-  const replaced = db
-    .select({ id: rounds.replacesRoundId })
-    .from(rounds)
-    .where(and(eq(rounds.seasonId, seasonId), isNotNull(rounds.replacesRoundId)))
-
-  const live = and(
-    eq(rounds.seasonId, seasonId),
-    ne(rounds.status, 'cancelled'),
-    ne(rounds.status, 'finalised'),
-    sql`${rounds.id} NOT IN ${replaced}`,
-  )
-
-  const [current] = await db.select().from(rounds).where(live).orderBy(asc(rounds.index)).limit(1)
-  if (current) return current
-
-  const [last] = await db
-    .select()
-    .from(rounds)
-    .where(and(eq(rounds.seasonId, seasonId), eq(rounds.status, 'finalised')))
-    .orderBy(desc(rounds.index))
-    .limit(1)
-
-  return last ?? null
-}
-
-/**
- * The instant the chain currently runs out to: the last round's **effective** voting
- * close.
- *
- * Effective, not the stored column, and the distinction is load-bearing. Since M5 the
- * stored `voting_closes_at` is a FLOOR written at the earliest instant it could ever
- * fall -- `opens_at` + 25 local days -- while a round that waits out its deadline
- * really closes at `opens_at` + 28. Reading the column would open the next round three
- * days before this one finished, and SPEC.md § Round lifecycle opens with "Rounds are
- * chained and never overlap… A league has at most one active round at any time".
- *
- * Found by the M5 pre-review. The test that should have caught it asserted the appended
- * round opened at `roundOne.votingClosesAt` -- the very column whose meaning changed --
- * so it passed on both sides of the regression.
- */
-async function chainEnd(
-  db: Db,
-  seasonId: string,
-  timeZone: string,
-  now: Date,
-): Promise<Date | null> {
-  const [last] = await db
-    .select()
-    .from(rounds)
-    .where(eq(rounds.seasonId, seasonId))
-    .orderBy(desc(rounds.index))
-    .limit(1)
-  if (!last) return null
-
-  const [season] = await db
-    .select({ leagueId: seasons.leagueId })
-    .from(seasons)
-    .where(eq(seasons.id, seasonId))
-    .limit(1)
-  if (!season) return null
-
-  const state = stateOf(
-    last,
-    timeZone,
-    await getSubmissionTimes(db, last.id),
-    await countActiveMembers(db, season.leagueId),
-    // Zero, and not read: only `votingCloses` is wanted here, and ballots move no
-    // deadline. What ends early when they are all in is the phase, never the clock --
-    // `effectiveDeadlines` does not take `ballotsCast` as an input at all.
-    0,
-  )
-
-  return effectiveDeadlines(state, now).votingCloses
-}
-
-/**
  * Append a round that stands in for one that was cancelled or expired.
  *
  * Two unique indexes make this safe to call from a read path. Concurrent page loads both
@@ -319,74 +218,6 @@ async function materialiseReplacement(
   }
 }
 
-interface AppendInput {
-  readonly seasonId: string
-  readonly timeZone: string
-  readonly now: Date
-  readonly prompt: string | null
-  readonly replacesRoundId?: string
-}
-
-/**
- * The insert itself. Timestamps are planned from `now`; a round with no prompt will
- * have all five rebased the moment one is written, so for a replacement they are a
- * placeholder rather than a promise.
- */
-async function appendRoundRow(db: Db, input: AppendInput): Promise<RoundRow> {
-  const [last] = await db
-    .select({ index: rounds.index })
-    .from(rounds)
-    .where(eq(rounds.seasonId, input.seasonId))
-    .orderBy(desc(rounds.index))
-    .limit(1)
-
-  const [round] = await db
-    .insert(rounds)
-    .values({
-      seasonId: input.seasonId,
-      index: (last?.index ?? 0) + 1,
-      prompt: input.prompt,
-      replacesRoundId: input.replacesRoundId ?? null,
-      ...planRound(input.now, input.timeZone),
-    })
-    .returning()
-  if (!round) throw new RoundError('the round could not be created')
-
-  return round
-}
-
-/**
- * How many of a season's rounds count toward its length.
- *
- * A round that was cancelled, or that expired and has been replaced, is excluded --
- * which is expressible without deriving a phase, because both are exactly the rounds
- * something else stands in for.
- *
- * NOT the gate on appending: SPEC.md caps `planned_rounds` at 8, and that is what
- * `canAppendRound` reads. This is the other half of the same sentence -- how many
- * rounds will actually score -- which the standings need and a reader of the league
- * page wants to see.
- */
-export async function countCountingRounds(db: Db, seasonId: string): Promise<number> {
-  const replaced = db
-    .select({ id: rounds.replacesRoundId })
-    .from(rounds)
-    .where(and(eq(rounds.seasonId, seasonId), isNotNull(rounds.replacesRoundId)))
-
-  const [tally] = await db
-    .select({ counting: sql<number>`count(*)::int` })
-    .from(rounds)
-    .where(
-      and(
-        eq(rounds.seasonId, seasonId),
-        ne(rounds.status, 'cancelled'),
-        sql`${rounds.id} NOT IN ${replaced}`,
-      ),
-    )
-
-  return tally?.counting ?? 0
-}
-
 /**
  * The commissioner adding a round mid-season, up to the hard maximum of 8.
  *
@@ -421,9 +252,9 @@ export async function appendRound(
     // Planned from the END OF THE CHAIN, not from now. Rounds are chained and never
     // overlap, so a round appended in January and reached in April must not carry
     // January's deadlines -- it would derive as `expired` the instant it became
-    // current, with no submission window at all. M8 rewrites these when the round
-    // before it finalises; until then they are a coherent placeholder rather than a
-    // date already in the past.
+    // current, with no submission window at all. `finaliseRound` rewrites these when
+    // the round before it finalises; until then they are a coherent placeholder
+    // rather than a date already in the past.
     const round = await appendRoundRow(tx, {
       seasonId,
       timeZone: league.timeZone,

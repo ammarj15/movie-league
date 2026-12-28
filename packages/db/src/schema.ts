@@ -475,6 +475,70 @@ export const votes = pgTable(
   ],
 ).enableRLS()
 
+/**
+ * One member's score in one round, frozen.
+ *
+ * SPEC.md § Data model: *"Materialised once at finalisation; history is immutable."*
+ * Every other table here records something a member did; this one records what the
+ * league decided about it, which is why it is the only table with a trigger refusing
+ * `UPDATE`. "Recomputing a finalised round is a bug, not a feature -- it is how
+ * retroactive scoring changes would sneak in" is a sentence, and
+ * `round_results_is_immutable` in migration 0008 is the guarantee behind it.
+ *
+ * **A row for every active member**, including one who never submitted: SPEC.md is
+ * explicit that they get real zeroes rather than a missing row, because drop-lowest and
+ * the leaderboard both need a 0 to work with and an absent row makes "your lowest round"
+ * ambiguous. `seasonStandings` in core refuses a round that is missing one.
+ *
+ * `points_received` and `films_skipped` are stored alongside `score` rather than being
+ * recoverable from it, because they are not: SPEC.md worked examples C and F have a
+ * member whose film genuinely received points while their score is forced to 0 for
+ * having ranked nothing. The results page shows the arithmetic, and the arithmetic is
+ * these three columns.
+ */
+export const roundResults = pgTable(
+  'round_results',
+  {
+    roundId: uuid('round_id')
+      .notNull()
+      .references(() => rounds.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => profiles.id),
+    /** What this member's film was awarded, before their own skip penalty. */
+    pointsReceived: integer('points_received').notNull(),
+    /** Films they were eligible to rank and did not. E for a member who never voted. */
+    filmsSkipped: integer('films_skipped').notNull(),
+    /** `films_skipped x config.skipPenalty`, stored so a config change cannot rewrite history. */
+    penalty: integer('penalty').notNull(),
+    /** The floored score. 0 for no submission and for "ranked nothing", before the floor. */
+    score: integer('score').notNull(),
+    isRoundWinner: boolean('is_round_winner').notNull(),
+    finalisedAt: timestamp('finalised_at', { withTimezone: true }).notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.roundId, table.userId] }),
+    // Every one of the four is a count or a tally of points, and SPEC.md § Scoring
+    // floors the score at 0. None can be negative, and a negative one would mean the
+    // scorer had gone wrong in a way the leaderboard would silently total up.
+    check(
+      'round_results_values_are_not_negative',
+      sql`${table.pointsReceived} >= 0 AND ${table.filmsSkipped} >= 0 AND ${table.penalty} >= 0 AND ${table.score} >= 0`,
+    ),
+    // "A round where everyone scores 0 has no winner" -- SPEC.md worked example F. The
+    // converse is what is checkable row by row: a winner scored something.
+    check(
+      'round_results_a_winner_scored',
+      sql`NOT ${table.isRoundWinner} OR ${table.score} > 0`,
+    ),
+    // The season leaderboard reads every result of every round of a season through
+    // `rounds`, and the primary key's own btree is keyed the wrong way round for
+    // "this member's rounds". Not added: an index on (round_id), which is the
+    // primary key's prefix -- M7's review found two of those.
+    index('round_results_user_id_idx').on(table.userId),
+  ],
+).enableRLS()
+
 export const schema = {
   profiles,
   leagues,
@@ -485,6 +549,7 @@ export const schema = {
   submissions,
   watches,
   votes,
+  roundResults,
   memberRole,
   memberStatus,
   seasonStatus,
@@ -500,6 +565,7 @@ export type FilmRow = typeof films.$inferSelect
 export type SubmissionRow = typeof submissions.$inferSelect
 export type WatchRow = typeof watches.$inferSelect
 export type VoteRow = typeof votes.$inferSelect
+export type RoundResultRow = typeof roundResults.$inferSelect
 export type MemberRole = (typeof memberRole.enumValues)[number]
 export type MemberStatus = (typeof memberStatus.enumValues)[number]
 export type SeasonStatus = (typeof seasonStatus.enumValues)[number]

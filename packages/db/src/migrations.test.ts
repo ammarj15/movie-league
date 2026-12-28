@@ -234,3 +234,82 @@ describe('migration 0006, on a database that already holds a league', () => {
     ).toContain('votes_not_your_own_film')
   })
 })
+
+describe('migration 0008, on a database that already holds a finished round', () => {
+  /**
+   * 0008 adds a table, so like 0006 it has no backfill to get wrong. What it carries
+   * by hand is the `round_results_is_immutable` trigger, and a regenerated 0008 would
+   * drop it silently -- drizzle-kit models tables, not triggers -- while every query
+   * test in the package stayed green, because `finaliseRound` never offers the
+   * database an UPDATE. This is the only test that can tell the trigger is really in
+   * the migration.
+   */
+  const ada = '00000000-0000-4000-8000-000000000001'
+  const roundId = '00000000-0000-4000-8000-00000000000c'
+
+  const seedRound = async () => {
+    await client.exec(`
+      INSERT INTO profiles (id, display_name) VALUES ('${ada}', 'Ada');
+      INSERT INTO leagues (id, name, commissioner_id, time_zone, invite_code) VALUES
+        ('00000000-0000-4000-8000-00000000000a', 'Thursday Film Club',
+         '${ada}', 'America/New_York', 'ABC234');
+      INSERT INTO seasons (id, league_id, number, planned_rounds, started_at) VALUES
+        ('00000000-0000-4000-8000-00000000000b',
+         '00000000-0000-4000-8000-00000000000a', 1, 6, '2027-01-04T15:00:00Z');
+      INSERT INTO rounds (id, season_id, index, prompt, opens_at, submission_closes_at,
+                          voting_opens_at, voting_closes_at, original_submission_deadline)
+      VALUES ('${roundId}',
+              '00000000-0000-4000-8000-00000000000b', 1, 'best heist movie',
+              '2027-01-04T15:00:00Z', '2027-01-08T01:00:00Z',
+              '2027-01-25T15:00:00Z', '2027-01-29T15:00:00Z', '2027-01-08T01:00:00Z');
+    `)
+  }
+
+  const writeResult = () =>
+    client.query(
+      `INSERT INTO round_results
+         (round_id, user_id, points_received, films_skipped, penalty, score,
+          is_round_winner, finalised_at)
+       VALUES ('${roundId}', '${ada}', 4, 0, 0, 4, true, '2027-02-02T01:00:00Z')`,
+    )
+
+  it('applies to a league that already has a round in it', async () => {
+    await applyUpTo(7)
+    await seedRound()
+
+    await applyUpTo(8)
+    await writeResult()
+
+    const { rows } = await client.query<{ count: number }>(
+      `SELECT count(*)::int AS count FROM round_results`,
+    )
+    expect(rows[0]?.count).toBe(1)
+  })
+
+  it('refuses to rewrite a published score, through the hand-added trigger', async () => {
+    await applyUpTo(7)
+    await seedRound()
+    await applyUpTo(8)
+    await writeResult()
+
+    expect(
+      await rejectionMessage(
+        client.query(`UPDATE round_results SET score = 99 WHERE user_id = '${ada}'`),
+      ),
+    ).toContain('round_results_is_immutable')
+  })
+
+  it('still lets a round take its results with it', async () => {
+    // The trigger covers UPDATE only. DELETE has to stay open for the cascade, or a
+    // round -- and the league above it -- becomes undeletable.
+    await applyUpTo(8)
+    await seedRound()
+    await writeResult()
+
+    await client.query(`DELETE FROM rounds WHERE id = '${roundId}'`)
+    const { rows } = await client.query<{ count: number }>(
+      `SELECT count(*)::int AS count FROM round_results`,
+    )
+    expect(rows[0]?.count).toBe(0)
+  })
+})

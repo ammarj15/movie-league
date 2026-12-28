@@ -1,0 +1,400 @@
+/**
+ * Finalisation: the one write in this application that freezes anything.
+ *
+ * SPEC.md § "Finalisation is lazy and idempotent" states the whole contract in three
+ * sentences: a round whose voting has closed sits in `awaiting finalisation`; the
+ * scheduler tick or the first request that needs results -- whichever comes first --
+ * calls the same function; it "takes a row lock, writes `round_results` and sets
+ * `status = 'finalised'`, and is a no-op if already finalised".
+ *
+ * **The lock is on the round row**, taken before a single vote is read. DECISIONS.md
+ * § "M8 must take the same row lock `castBallot` takes" is the reason and names the
+ * hazard: the ballot route checks the phase outside its transaction, so a ballot can
+ * commit microseconds after the voting deadline. Locking the same row serialises the
+ * two -- either the ballot commits first and is scored, or this commits first and the
+ * ballot's own re-read sees `finalised` and refuses. Locking the season or the league
+ * instead would serialise the wrong pair and buy nothing.
+ *
+ * **Nothing here decides anything.** Whether the round is due is `isDueForFinalisation`,
+ * what the scores are is `scoreRound`, whether the season owes another round is
+ * `seasonNeedsAnotherRound`, and what a finished season is called is `seasonOutcome` --
+ * all in `@movie-league/core`, all pure. This module performs.
+ */
+
+import { and, asc, eq } from 'drizzle-orm'
+import {
+  isDueForFinalisation,
+  planRound,
+  roundPhase,
+  scoreRound,
+  seasonNeedsAnotherRound,
+  seasonOutcome,
+  seasonStandings,
+  type FinalisedRound,
+  type MemberRoundResult,
+} from '@movie-league/core'
+import type { Db } from '../client'
+import {
+  leagueMembers,
+  roundResults,
+  rounds,
+  seasons,
+  submissions,
+  votes,
+  type RoundResultRow,
+  type RoundRow,
+  type SeasonRow,
+} from '../schema'
+import { listActiveMemberIds } from './roster'
+import {
+  appendRoundRow,
+  countCountingRounds,
+  nextLiveRound,
+  RoundError,
+  roundWithZone,
+  stateOf,
+} from './round-chain'
+
+/**
+ * What a call to `finaliseRound` did.
+ *
+ * Three outcomes rather than a boolean, because the two that are not `finalised` mean
+ * different things to a caller: `already_finalised` is the idempotent second call and
+ * is success, while `not_due` means the round is still live and the caller derived its
+ * phase from a stale read.
+ */
+export type FinaliseOutcome = 'finalised' | 'already_finalised' | 'not_due'
+
+export interface Finalisation {
+  readonly outcome: FinaliseOutcome
+  /** The round as it now stands. */
+  readonly round: RoundRow
+  /** The round this finalisation opened, rebased or newly written. Null when none. */
+  readonly nextRound: RoundRow | null
+  /** The season, carrying its ending if this finalisation was the last round's. */
+  readonly season: SeasonRow
+}
+
+/**
+ * Finalise a round, if it is due.
+ *
+ * Safe to call on any round at any time, which is what makes it callable from a read
+ * path: a round that is not due, or is already done, is left exactly as it was.
+ */
+export async function finaliseRound(db: Db, roundId: string, now: Date): Promise<Finalisation> {
+  return db.transaction(async (tx) => {
+    const found = await roundWithZone(tx, roundId, true)
+    if (!found) throw new RoundError('no such round')
+
+    const { round, leagueId, timeZone } = found
+    const [season] = await tx
+      .select()
+      .from(seasons)
+      .where(eq(seasons.id, round.seasonId))
+      .limit(1)
+    if (!season) throw new RoundError('no such season')
+
+    // Both terminal, and neither is a phase this can move. `already_finalised` is the
+    // idempotent case SPEC.md asks for by name; a cancelled round never had results
+    // and never will.
+    if (round.status === 'finalised') {
+      return { outcome: 'already_finalised' as const, round, nextRound: null, season }
+    }
+    if (round.status === 'cancelled') {
+      return { outcome: 'not_due' as const, round, nextRound: null, season }
+    }
+
+    // The phase, derived from rows read INSIDE the lock. Deriving it outside and
+    // passing it in would reintroduce exactly the window this lock exists to close.
+    const members = await listActiveMemberIds(tx, leagueId)
+    const picks = await tx
+      .select({
+        id: submissions.id,
+        userId: submissions.userId,
+        createdAt: submissions.createdAt,
+      })
+      .from(submissions)
+      .where(eq(submissions.roundId, roundId))
+      .orderBy(asc(submissions.createdAt))
+
+    const ballots = await readBallots(tx, roundId)
+    const state = stateOf(
+      round,
+      timeZone,
+      picks.map((pick) => pick.createdAt),
+      members.length,
+      ballots.length,
+    )
+    if (!isDueForFinalisation(roundPhase(state, now))) {
+      return { outcome: 'not_due' as const, round, nextRound: null, season }
+    }
+
+    const scored = scoreRound({
+      members,
+      submissions: picks.map((pick) => ({ id: pick.id, userId: pick.userId })),
+      ballots,
+    })
+
+    await tx.insert(roundResults).values(
+      scored.results.map((result) => ({
+        roundId,
+        userId: result.userId,
+        pointsReceived: result.pointsReceived,
+        filmsSkipped: result.filmsSkipped,
+        penalty: result.penalty,
+        score: result.score,
+        isRoundWinner: result.isRoundWinner,
+        finalisedAt: now,
+      })),
+    )
+
+    const [finalised] = await tx
+      .update(rounds)
+      .set({ status: 'finalised' })
+      .where(eq(rounds.id, roundId))
+      .returning()
+    if (!finalised) throw new RoundError('the round could not be finalised')
+
+    const nextRound = await openNextRound(tx, season, timeZone, now)
+    const ended =
+      nextRound === null ? await endSeasonRow(tx, season, members, now) : season
+
+    return { outcome: 'finalised' as const, round: finalised, nextRound, season: ended }
+  })
+}
+
+/**
+ * The round that follows, opened at the instant this one finalised.
+ *
+ * **Now, not the voting deadline.** SPEC.md § Results step 3 is "the next round opens
+ * immediately", and a round that closed early finalises before its deadline -- chaining
+ * from the column would leave the league waiting out a clock nothing is watching, which
+ * is the same mistake the stored voting deadlines were corrected for in M5.
+ *
+ * Three cases, in order:
+ *
+ * - a round already exists -- the commissioner appended one, or a cancellation left a
+ *   replacement -- and is **rebased** from now rather than duplicated;
+ * - the season is short of its planned length, so one is written, with no prompt. SPEC.md
+ *   § Edge cases: "Round N+1 has no prompt when N finalises | Season stalls in
+ *   `scheduled`; commissioner emailed daily until a prompt is set.";
+ * - the season has had its rounds, and null says so.
+ */
+async function openNextRound(
+  tx: Db,
+  season: SeasonRow,
+  timeZone: string,
+  now: Date,
+): Promise<RoundRow | null> {
+  const existing = await nextLiveRound(tx, season.id)
+  if (existing) {
+    const [rebased] = await tx
+      .update(rounds)
+      .set(planRound(now, timeZone))
+      .where(eq(rounds.id, existing.id))
+      .returning()
+    if (!rebased) throw new RoundError('the next round could not be opened')
+    return rebased
+  }
+
+  if (!seasonNeedsAnotherRound(await countCountingRounds(tx, season.id), season.plannedRounds)) {
+    return null
+  }
+
+  return appendRoundRow(tx, { seasonId: season.id, timeZone, now, prompt: null })
+}
+
+/**
+ * Close the season: a status, an end time and whoever won it.
+ *
+ * `champion_ids` is an array because a title can be shared, and it is empty for an
+ * `abandoned` season -- SPEC.md: "Below 2 completed rounds no champion is recorded."
+ * `seasonStandings` answers both questions from the same rule the live leaderboard
+ * uses, which is the point: SPEC.md § Season lifecycle requires "the live leaderboard
+ * uses the same rule as a final standing. No separate 'provisional' scoring."
+ */
+async function endSeasonRow(
+  tx: Db,
+  season: SeasonRow,
+  members: readonly string[],
+  now: Date,
+): Promise<SeasonRow> {
+  const played = await listFinalisedRounds(tx, season.id)
+  const standings = seasonStandings({
+    members: [...members],
+    rounds: played.map(toFinalisedRound),
+    dropLowest: season.dropLowest,
+  })
+
+  const [ended] = await tx
+    .update(seasons)
+    .set({
+      status: seasonOutcome(played.length),
+      endedAt: now,
+      championIds: [...standings.championIds],
+    })
+    .where(eq(seasons.id, season.id))
+    .returning()
+  if (!ended) throw new RoundError('the season could not be closed')
+
+  return ended
+}
+
+/**
+ * End a season before it has run its rounds.
+ *
+ * `POST /api/seasons/:id/end`, deferred from M4 because SPEC.md requires an
+ * `awaiting finalisation` round to be *finalised first and counted*, which needed
+ * `round_results` to exist. Whether the current phase permits this at all is
+ * `canEndSeasonEarly`'s decision and the route's to enforce; by the time this runs that
+ * has been settled, and what has to be atomic is the pair -- a season marked over while
+ * one of its rounds is still live would leave a round nobody can finish.
+ *
+ * Every remaining live round is cancelled, not just the current one. SPEC.md's table
+ * speaks of the round the league is on because that is usually the only one, but a
+ * commissioner who appended a round mid-season leaves a second, and a scheduled round
+ * belonging to a season that has ended is a round that can never open.
+ */
+export async function endSeasonEarly(
+  db: Db,
+  seasonId: string,
+  now: Date,
+): Promise<{ season: SeasonRow; cancelled: number }> {
+  return db.transaction(async (tx) => {
+    const [season] = await tx
+      .select()
+      .from(seasons)
+      .where(eq(seasons.id, seasonId))
+      .for('update')
+      .limit(1)
+    if (!season) throw new RoundError('no such season')
+    if (season.status !== null) throw new RoundError('this season has already ended')
+
+    const discarded = await tx
+      .update(rounds)
+      .set({ status: 'cancelled', cancelledAt: now })
+      .where(and(eq(rounds.seasonId, seasonId), eq(rounds.status, 'active')))
+      .returning({ id: rounds.id })
+
+    const members = await listActiveMemberIds(tx, season.leagueId)
+    return { season: await endSeasonRow(tx, season, members, now), cancelled: discarded.length }
+  })
+}
+
+/** One member's frozen row, as stored. */
+export type { RoundResultRow }
+
+export interface FinalisedRoundResults {
+  readonly roundId: string
+  readonly index: number
+  readonly prompt: string | null
+  readonly finalisedAt: Date
+  readonly results: readonly RoundResultRow[]
+}
+
+/**
+ * One round's results, in roster order. Empty for a round that has not finalised.
+ *
+ * Ordered through `league_members` rather than by `user_id`, which would be an order
+ * with no meaning -- a results table sorted by uuid reads as random, and the roster
+ * order is the one every other list of members in this app uses. The join also reaches
+ * the league through the round, so a result row for somebody who has since left the
+ * league is simply absent rather than crashing the page; their score stays stored and
+ * attributable, which is why their `league_members` row is kept at all.
+ */
+export async function listRoundResults(db: Db, roundId: string): Promise<RoundResultRow[]> {
+  const rows = await db
+    .select({ result: roundResults })
+    .from(roundResults)
+    .innerJoin(rounds, eq(rounds.id, roundResults.roundId))
+    .innerJoin(seasons, eq(seasons.id, rounds.seasonId))
+    .innerJoin(
+      leagueMembers,
+      and(
+        eq(leagueMembers.leagueId, seasons.leagueId),
+        eq(leagueMembers.userId, roundResults.userId),
+      ),
+    )
+    .where(eq(roundResults.roundId, roundId))
+    .orderBy(asc(leagueMembers.joinedAt), asc(roundResults.userId))
+
+  return rows.map((row) => row.result)
+}
+
+/**
+ * Every finalised round of a season, in play order, with its rows.
+ *
+ * This is what the leaderboard stands on, and it reads `round_results` rather than
+ * recomputing from `votes`: SPEC.md § Data model is explicit that recomputing a
+ * finalised round is a bug. A cancelled round has no rows and therefore never appears,
+ * which is also the rule for season length -- the two cannot disagree because they are
+ * the same absence.
+ */
+export async function listFinalisedRounds(
+  db: Db,
+  seasonId: string,
+): Promise<FinalisedRoundResults[]> {
+  const played = await db
+    .select({ id: rounds.id, index: rounds.index, prompt: rounds.prompt })
+    .from(rounds)
+    .where(and(eq(rounds.seasonId, seasonId), eq(rounds.status, 'finalised')))
+    .orderBy(asc(rounds.index))
+
+  const out: FinalisedRoundResults[] = []
+  for (const round of played) {
+    const results = await listRoundResults(db, round.id)
+    out.push({
+      roundId: round.id,
+      index: round.index,
+      prompt: round.prompt,
+      // Every row of a round carries the same instant -- they are written by one
+      // statement -- so the first is the round's.
+      finalisedAt: results[0]?.finalisedAt ?? new Date(0),
+      results,
+    })
+  }
+
+  return out
+}
+
+/** The shape `seasonStandings` takes, from the shape the database holds. */
+export const toFinalisedRound = (round: FinalisedRoundResults): FinalisedRound => ({
+  roundId: round.roundId,
+  results: round.results.map(
+    (row): MemberRoundResult => ({
+      userId: row.userId,
+      pointsReceived: row.pointsReceived,
+      filmsSkipped: row.filmsSkipped,
+      penalty: row.penalty,
+      score: row.score,
+      isRoundWinner: row.isRoundWinner,
+    }),
+  ),
+})
+
+/**
+ * Every ballot in the round, each one best first.
+ *
+ * `scoreRound` takes array order as the rank, which is exact here because the rows are
+ * read ordered by `rank` and `validateBallot` proved them contiguous 1..k before they
+ * were written. The same precondition `castBallot` states, from the other end.
+ */
+async function readBallots(
+  db: Db,
+  roundId: string,
+): Promise<{ voterId: string; ranking: string[] }[]> {
+  const rows = await db
+    .select({ voterId: votes.voterId, submissionId: votes.submissionId })
+    .from(votes)
+    .where(eq(votes.roundId, roundId))
+    .orderBy(asc(votes.voterId), asc(votes.rank))
+
+  const byVoter = new Map<string, string[]>()
+  for (const row of rows) {
+    const ranking = byVoter.get(row.voterId) ?? []
+    ranking.push(row.submissionId)
+    byVoter.set(row.voterId, ranking)
+  }
+
+  return [...byVoter].map(([voterId, ranking]) => ({ voterId, ranking }))
+}

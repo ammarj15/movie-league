@@ -426,9 +426,23 @@ describe('appendRound', () => {
 
     // Round 1 closed early, so its chain is measured from the third film. Round 2 must
     // still not open before that chain runs out.
-    const current = await resolveCurrentRound(harness.db, leagueId, added.opensAt)
-    expect(current?.round.id).toBe(roundOne.id)
-    expect(current?.phase).toBe('awaiting_finalisation')
+    const aMinuteEarlier = new Date(added.opensAt.getTime() - 60_000)
+    const during = await resolveCurrentRound(harness.db, leagueId, aMinuteEarlier)
+    expect(during?.round.id).toBe(roundOne.id)
+    expect(during?.phase).toBe('voting')
+
+    // And at the instant it does run out, round 1 is finalised and round 2 takes over
+    // in the same read. M8 made this read a finalisation trigger -- SPEC.md
+    // § "Finalisation is lazy and idempotent" -- so `awaiting_finalisation` is no
+    // longer observable here: the request that would show it is the request that ends
+    // it. Through M7 this asserted that phase, which was the whole truth at the time.
+    const after = await resolveCurrentRound(harness.db, leagueId, added.opensAt)
+    expect(after?.round.id).toBe(added.id)
+    expect(after?.phase).toBe('submitting')
+    expect((await listRounds(harness.db, seasonId)).map((round) => round.status)).toEqual([
+      'finalised',
+      'active',
+    ])
   })
 
   it('refuses a season that does not exist', async () => {

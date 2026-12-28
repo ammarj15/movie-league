@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createTestDb, type TestDb } from './testing/pglite'
 import { rejectionMessage } from './testing/rejection'
 import { eq } from 'drizzle-orm'
-import { leagueMembers, leagues, profiles, rounds, seasons } from './schema'
+import { leagueMembers, leagues, profiles, roundResults, rounds, seasons } from './schema'
 
 let harness: TestDb
 
@@ -30,6 +30,7 @@ const tables = [
   'submissions',
   'watches',
   'votes',
+  'round_results',
 ] as const
 
 const seedProfile = async (id: string, displayName: string) => {
@@ -613,5 +614,116 @@ describe('rounds', () => {
     await harness.db.insert(rounds).values(round())
     await harness.db.delete(seasons).where(eq(seasons.id, seasonId))
     expect(await harness.db.select().from(rounds)).toHaveLength(0)
+  })
+})
+
+describe('round results', () => {
+  let roundId: string
+
+  beforeEach(async () => {
+    await seedProfile(id(1), 'Ada')
+    const [league] = await harness.db
+      .insert(leagues)
+      .values({
+        name: 'Thursday Film Club',
+        commissionerId: id(1),
+        timeZone: 'America/New_York',
+        inviteCode: 'ABC234',
+      })
+      .returning()
+    const [season] = await harness.db
+      .insert(seasons)
+      .values({ leagueId: league!.id, number: 1 })
+      .returning()
+    const [round] = await harness.db
+      .insert(rounds)
+      .values({
+        seasonId: season!.id,
+        index: 1,
+        prompt: 'best heist movie',
+        opensAt: new Date('2027-01-04T15:00:00Z'),
+        submissionClosesAt: new Date('2027-01-08T01:00:00Z'),
+        votingOpensAt: new Date('2027-01-29T01:00:00Z'),
+        votingClosesAt: new Date('2027-02-02T01:00:00Z'),
+        originalSubmissionDeadline: new Date('2027-01-08T01:00:00Z'),
+      })
+      .returning()
+    roundId = round!.id
+  })
+
+  const result = (overrides: Partial<typeof roundResults.$inferInsert> = {}) => ({
+    roundId,
+    userId: id(1),
+    pointsReceived: 4,
+    filmsSkipped: 0,
+    penalty: 0,
+    score: 4,
+    isRoundWinner: true,
+    finalisedAt: new Date('2027-02-02T01:00:00Z'),
+    ...overrides,
+  })
+
+  it('stores one row per member per round, and refuses a second', async () => {
+    await harness.db.insert(roundResults).values(result())
+    expect(await rejectionMessage(harness.db.insert(roundResults).values(result()))).toMatch(
+      /round_results_round_id_user_id_pk/,
+    )
+  })
+
+  it.each([
+    ['pointsReceived', { pointsReceived: -1 }],
+    ['filmsSkipped', { filmsSkipped: -1 }],
+    ['penalty', { penalty: -1 }],
+    // Not a winner, for this one only: a negative score also trips
+    // `round_results_a_winner_scored`, and Postgres reports whichever check it
+    // reaches first -- which would make this assertion pass for the wrong reason.
+    ['score', { score: -1, isRoundWinner: false }],
+  ])('rejects a negative %s', async (_name, overrides) => {
+    expect(
+      await rejectionMessage(harness.db.insert(roundResults).values(result(overrides))),
+    ).toMatch(/round_results_values_are_not_negative/)
+  })
+
+  it('rejects a round winner who scored nothing', async () => {
+    // SPEC.md worked example F: "A round where everyone scores 0 has no winner." The
+    // converse is what is checkable row by row -- a winner scored something.
+    expect(
+      await rejectionMessage(
+        harness.db.insert(roundResults).values(result({ score: 0, isRoundWinner: true })),
+      ),
+    ).toMatch(/round_results_a_winner_scored/)
+  })
+
+  it('accepts a member who scored nothing and did not win', async () => {
+    const [row] = await harness.db
+      .insert(roundResults)
+      .values(result({ pointsReceived: 3, filmsSkipped: 2, penalty: 4, score: 0, isRoundWinner: false }))
+      .returning()
+
+    // SPEC.md worked example C's member D: their film really did receive points, and
+    // `score` is 0 because they ranked nothing. Both facts are stored.
+    expect(row).toMatchObject({ pointsReceived: 3, score: 0 })
+  })
+
+  it('refuses an UPDATE, in the database', async () => {
+    // SPEC.md § Data model: "`round_results` is written once and never updated.
+    // Recomputing a finalised round is a bug, not a feature -- it is how retroactive
+    // scoring changes would sneak in." A trigger is what makes that a guarantee
+    // rather than a sentence somebody has to have read.
+    await harness.db.insert(roundResults).values(result())
+
+    expect(
+      await rejectionMessage(
+        harness.db.update(roundResults).set({ score: 99 }).where(eq(roundResults.roundId, roundId)),
+      ),
+    ).toMatch(/round_results_is_immutable/)
+  })
+
+  it('still goes when its round goes', async () => {
+    // DELETE is deliberately left open by the trigger: `round_id` cascades, so
+    // blocking it would make a round undeletable and take league teardown with it.
+    await harness.db.insert(roundResults).values(result())
+    await harness.db.delete(rounds).where(eq(rounds.id, roundId))
+    expect(await harness.db.select().from(roundResults)).toHaveLength(0)
   })
 })

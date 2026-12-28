@@ -8,7 +8,7 @@
  * one commissioner by both of the two records that name one.
  */
 
-import { and, count, eq, sql } from 'drizzle-orm'
+import { and, asc, count, eq, sql } from 'drizzle-orm'
 import type { Db } from '../client'
 import { leagueMembers, leagues, type LeagueRow } from '../schema'
 
@@ -31,6 +31,23 @@ export async function countActiveMembers(db: Db, leagueId: string): Promise<numb
     .where(and(eq(leagueMembers.leagueId, leagueId), eq(leagueMembers.status, 'active')))
 
   return tally?.activeMembers ?? 0
+}
+
+/**
+ * Who the league is actually running with, in the order they joined.
+ *
+ * The same population `countActiveMembers` tallies, as a list: finalisation writes a
+ * `round_results` row for every one of them, including a member who never submitted,
+ * and the order is the one the standings use as their last tiebreak.
+ */
+export async function listActiveMemberIds(db: Db, leagueId: string): Promise<string[]> {
+  const rows = await db
+    .select({ userId: leagueMembers.userId })
+    .from(leagueMembers)
+    .where(and(eq(leagueMembers.leagueId, leagueId), eq(leagueMembers.status, 'active')))
+    .orderBy(asc(leagueMembers.joinedAt), asc(leagueMembers.userId))
+
+  return rows.map((row) => row.userId)
 }
 
 export interface JoinTarget {

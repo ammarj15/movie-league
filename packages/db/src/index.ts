@@ -12,6 +12,7 @@ export {
   submissions,
   watches,
   votes,
+  roundResults,
   seasons,
   seasonStatus,
   type LeagueMemberRow,
@@ -20,6 +21,7 @@ export {
   type MemberStatus,
   type ProfileRow,
   type FilmRow,
+  type RoundResultRow,
   type RoundRow,
   type RoundStatus,
   type SeasonRow,
@@ -75,8 +77,19 @@ export {
   type CastBallotInput,
 } from './queries/votes'
 export {
+  endSeasonEarly,
+  finaliseRound,
+  listFinalisedRounds,
+  listRoundResults,
+  toFinalisedRound,
+  type FinalisedRoundResults,
+  type Finalisation,
+  type FinaliseOutcome,
+} from './queries/results'
+export {
   commissionerLeave,
   countActiveMembers,
+  listActiveMemberIds,
   deleteLeague,
   getJoinTarget,
   joinLeague,
