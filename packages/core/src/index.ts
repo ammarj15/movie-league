@@ -99,6 +99,15 @@ export {
   type SubmissionRefusal,
 } from './submission'
 export {
+  canRecordWatch,
+  lineupIsVisible,
+  orderLineup,
+  reactionMaxLength,
+  submittersAreVisible,
+  validateReaction,
+  type LineupEntry,
+} from './watch'
+export {
   canAppendRound,
   planRound,
   validateSeasonSettings,

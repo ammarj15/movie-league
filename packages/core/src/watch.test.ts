@@ -152,7 +152,7 @@ describe('the order the lineup is served in', () => {
     expect(orderLineup(sameTitle).map((film) => film.tmdbId)).toEqual([238, 949])
   })
 
-  it('does not depend on the server\'s locale', () => {
+  it("does not depend on the server's locale", () => {
     // `localeCompare` with no locale reads the host's, so the same round could be
     // ordered differently by two serverless instances -- and a member who saw both
     // would learn that the order means something. Pinned to one locale.
@@ -160,7 +160,7 @@ describe('the order the lineup is served in', () => {
     expect(orderLineup(films).map((film) => film.tmdbId)).toEqual([2, 3, 1])
   })
 
-  it('leaves the caller\'s array alone', () => {
+  it("leaves the caller's array alone", () => {
     const films = [entry(949, 'Heat'), entry(238, 'Collateral')]
     orderLineup(films)
     expect(films.map((film) => film.title)).toEqual(['Heat', 'Collateral'])
