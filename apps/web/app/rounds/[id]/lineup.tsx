@@ -6,6 +6,7 @@ import { useRouter } from 'next/navigation'
 import { useState } from 'react'
 import { reactionMaxLength } from '@movie-league/core'
 import { ApiError, send } from '@/lib/client/api'
+import { ReactionField, reactionLength } from './reaction-field'
 
 /**
  * TMDB's image CDN. Public, and useless without a film path -- no key is involved.
@@ -283,50 +284,21 @@ function WatchControl({
   onChange: (value: string) => void
   onSubmit: (event: React.FormEvent) => void
 }) {
-  // Code points, the same unit `validateReaction` counts in. `[...string].length`
-  // is what makes a two-unit emoji one character on both sides of the request.
-  const written = [...reaction.trim().replace(/\s+/gu, ' ')].length
+  // Code points, the same unit `validateReaction` counts in, so a two-unit emoji is
+  // one character on both sides of the request.
+  const written = reactionLength(reaction)
   const tooLong = written > reactionMaxLength
 
   if (editing) {
     return (
       <form onSubmit={onSubmit} className="flex flex-col gap-2">
-        <label className="flex flex-col gap-1">
-          <span className="text-sm opacity-70">What did you make of it?</span>
-          {/*
-            SPEC.md § Watch step 3 fixes this sentence, and it is a HINT rather than
-            the placeholder because at 375px the placeholder is cut off at "even just
-            'watche" -- and the half that goes missing is the half that tells a member
-            how to say they have not seen the film. Found by rendering the real page
-            at 375px; the same shape of bug as M5's warning below twenty results.
-          */}
-          {/*
-            No `maxLength`. HTML counts UTF-16 code units and `validateReaction`
-            counts code points, deliberately -- an emoji is one character to the
-            person typing it. Capping the field at 140 units would stop them at 70
-            emoji while core's own test asserts 140 are fine, so the two would
-            disagree about what a reaction is. The count below is the server's rule,
-            and the button is what refuses.
-          */}
-          <input
-            value={reaction}
-            onChange={(event) => onChange(event.target.value)}
-            autoFocus
-            aria-describedby={`reaction-hint-${entry.submissionId}`}
-            placeholder="watched"
-            className="border-ink/20 min-h-12 rounded-lg border px-3 text-base"
-          />
-          <span id={`reaction-hint-${entry.submissionId}`} className="text-xs opacity-60">
-            One line is plenty — even just &lsquo;watched&rsquo;. If you haven&rsquo;t seen it,
-            leave this blank.
-          </span>
-          {tooLong && (
-            <span role="alert" className="text-xs text-red-600 dark:text-red-400">
-              {written - reactionMaxLength} character
-              {written - reactionMaxLength === 1 ? '' : 's'} too long.
-            </span>
-          )}
-        </label>
+        <ReactionField
+          submissionId={entry.submissionId}
+          value={reaction}
+          onChange={onChange}
+          label="What did you make of it?"
+          autoFocus
+        />
         <div className="flex flex-wrap gap-2">
           <button
             type="submit"

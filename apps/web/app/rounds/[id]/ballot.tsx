@@ -1,0 +1,431 @@
+'use client'
+
+import { useRouter } from 'next/navigation'
+import { useRef, useState } from 'react'
+import { reactionMaxLength, skipPenalty } from '@movie-league/core'
+import { ApiError, send } from '@/lib/client/api'
+import { ReactionField, reactionLength } from './reaction-field'
+import type { LineupFilmView } from './lineup'
+
+export interface BallotView {
+  /** Submission ids, best first. Null until this member votes; never an empty array. */
+  ranking: readonly string[] | null
+  votersIn: number
+  eligibleVoters: number
+  cost: { eligibleFilms: number; ranked: number; skipped: number; penalty: number }
+}
+
+/**
+ * The ballot: drag your films into order, see what the skips cost, submit once.
+ *
+ * SPEC.md § Vote. Three things about this component are rules rather than taste:
+ *
+ * - **the cost is on screen before the button**, not in a help page. A ballot cannot
+ *   be revised, so it is the last thing a member sees before a decision they cannot
+ *   take back -- DECISIONS.md calls that load-bearing, and it is why the submit is
+ *   behind a confirmation that repeats the number.
+ * - **ranking works by touch as well as by mouse.** The drag is on pointer events, not
+ *   HTML5 drag-and-drop, which does not fire on touch at all; and every row also
+ *   carries up/down buttons, which are what a keyboard and a screen reader use. The
+ *   buttons are not a fallback for a broken drag -- they are the accessible control,
+ *   and the drag is the quick one.
+ * - **a film ranked but never watched prompts for the reaction inline**, SPEC.md
+ *   § Vote step 2. It prompts; it does not block. The reaction is a separate write to
+ *   the watch route and a member may submit a ballot without writing one.
+ */
+export function Ballot({
+  roundId,
+  films,
+  ballot,
+  open,
+}: {
+  roundId: string
+  /** The revealed lineup, redacted. The member's own film is in it and is skipped here. */
+  films: readonly LineupFilmView[]
+  ballot: BallotView
+  /** Whether a ballot may still be cast: the round is in `voting`. */
+  open: boolean
+}) {
+  const router = useRouter()
+
+  const rankable = films.filter((entry) => !entry.mine)
+  const byId = new Map(rankable.map((entry) => [entry.submissionId, entry]))
+
+  const [ranking, setRanking] = useState<string[]>([])
+  const [confirming, setConfirming] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  const unranked = rankable.filter((entry) => !ranking.includes(entry.submissionId))
+  const skipped = unranked.length
+  const penalty = skipped * skipPenalty
+
+  // The first ranked film this member has not marked watched, if there is one. One at
+  // a time, because a column of identical inputs is not a prompt, it is a form.
+  const needsReaction = ranking
+    .map((id) => byId.get(id))
+    .find((entry) => entry !== undefined && entry.myReaction === null)
+
+  const move = (from: number, to: number) => {
+    if (to < 0 || to >= ranking.length || from === to) return
+    setRanking((current) => {
+      const next = [...current]
+      const [moved] = next.splice(from, 1)
+      if (moved !== undefined) next.splice(to, 0, moved)
+      return next
+    })
+  }
+
+  const submit = async () => {
+    setBusy(true)
+    setError(null)
+    try {
+      await send(`/api/rounds/${roundId}/ballot`, 'PUT', {
+        ranking: ranking.map((submissionId, index) => ({ submissionId, rank: index + 1 })),
+      })
+      setConfirming(false)
+      router.refresh()
+    } catch (caught) {
+      setError(caught instanceof ApiError ? caught.message : 'Could not submit your ballot.')
+      setConfirming(false)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  // Already voted. There is no edit -- see DECISIONS.md -- so this is a record of
+  // what was sent rather than a form showing it.
+  if (ballot.ranking !== null) {
+    return (
+      <section className="border-ink/15 flex flex-col gap-3 rounded-xl border p-4">
+        <Heading ballot={ballot} />
+        <p className="text-sm opacity-70">
+          Your ballot is in. A ballot is final once submitted, so this is how it stays.
+        </p>
+        <ol className="flex flex-col gap-1">
+          {ballot.ranking.map((submissionId, index) => (
+            <li key={submissionId} className="text-sm">
+              <span className="opacity-60">{index + 1}. </span>
+              {byId.get(submissionId)?.film.title ?? 'A film from this round'}
+            </li>
+          ))}
+        </ol>
+        <CostLine skipped={ballot.cost.skipped} penalty={ballot.cost.penalty} past />
+      </section>
+    )
+  }
+
+  if (!open) {
+    return (
+      <section className="border-ink/15 flex flex-col gap-2 rounded-xl border p-4">
+        <Heading ballot={ballot} />
+        <p className="text-sm opacity-70">
+          You did not vote in this round, so it scores you 0 — and your skips still gave every other
+          film a point.
+        </p>
+      </section>
+    )
+  }
+
+  return (
+    <section className="border-ink/15 flex flex-col gap-4 rounded-xl border p-4">
+      <Heading ballot={ballot} />
+
+      <RankedList
+        ranking={ranking}
+        byId={byId}
+        onMove={move}
+        onRemove={(submissionId) =>
+          setRanking((current) => current.filter((id) => id !== submissionId))
+        }
+      />
+
+      {unranked.length > 0 && (
+        <div className="flex flex-col gap-2">
+          <h3 className="text-sm font-medium">
+            {ranking.length === 0 ? 'The films' : `Not ranked — ${skipped} skipped`}
+          </h3>
+          <ul className="flex flex-col gap-2">
+            {unranked.map((entry) => (
+              <li
+                key={entry.submissionId}
+                className="border-ink/15 flex items-center gap-2 rounded-lg border p-2"
+              >
+                <span className="min-w-0 flex-1 truncate text-sm">{entry.film.title}</span>
+                <button
+                  type="button"
+                  onClick={() => setRanking((current) => [...current, entry.submissionId])}
+                  className="border-ink/20 min-h-12 rounded-lg border px-4 text-sm font-medium"
+                >
+                  Rank it
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {/* SPEC.md § Vote step 2: a film ranked but never watched prompts inline. */}
+      {needsReaction !== undefined && (
+        <InlineReaction key={needsReaction.submissionId} roundId={roundId} entry={needsReaction} />
+      )}
+
+      <CostLine skipped={skipped} penalty={penalty} past={false} />
+
+      {error && (
+        <p role="alert" className="text-sm text-red-600 dark:text-red-400">
+          {error}
+        </p>
+      )}
+
+      {confirming ? (
+        <div className="border-ink/20 flex flex-col gap-2 rounded-lg border p-3">
+          <p className="text-sm">
+            {ranking.length === rankable.length
+              ? `Submit your ranking of all ${ranking.length} films?`
+              : `Submit with ${skipped} film${skipped === 1 ? '' : 's'} skipped, costing you ${penalty} point${penalty === 1 ? '' : 's'}?`}
+          </p>
+          <p className="text-sm opacity-70">
+            This is final. You cannot change a ballot once it is in.
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => void submit()}
+              disabled={busy}
+              className="border-ink/20 min-h-12 flex-1 rounded-lg border px-4 text-base font-medium disabled:opacity-50"
+            >
+              {busy ? 'Sending…' : 'Yes, submit it'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setConfirming(false)}
+              disabled={busy}
+              className="border-ink/20 min-h-12 flex-1 rounded-lg border px-4 text-base font-medium disabled:opacity-50"
+            >
+              Keep working on it
+            </button>
+          </div>
+        </div>
+      ) : (
+        <button
+          type="button"
+          onClick={() => setConfirming(true)}
+          disabled={ranking.length === 0}
+          className="border-ink/20 min-h-12 rounded-lg border px-4 text-base font-medium disabled:opacity-50"
+        >
+          {ranking.length === 0 ? 'Rank at least one film' : 'Submit ballot'}
+        </button>
+      )}
+    </section>
+  )
+}
+
+const Heading = ({ ballot }: { ballot: BallotView }) => (
+  <div>
+    <h2 className="text-base font-medium">Your ballot</h2>
+    <p className="mt-1 text-sm opacity-70">
+      {ballot.votersIn} of {ballot.eligibleVoters} ballots in. The round finishes as soon as
+      everyone has voted.
+    </p>
+  </div>
+)
+
+/**
+ * What the skips cost, in the same arithmetic the round will actually apply.
+ *
+ * `skipPenalty` comes from config rather than a literal, so the sentence cannot say 2
+ * while scoring charges something else.
+ */
+function CostLine({ skipped, penalty, past }: { skipped: number; penalty: number; past: boolean }) {
+  if (skipped === 0) {
+    return (
+      <p className="text-sm">
+        {past ? 'You ranked every film' : 'You are ranking every film'} — no skip penalty.
+      </p>
+    )
+  }
+
+  return (
+    <p className="text-sm">
+      {past ? 'You skipped' : 'Skipping'}{' '}
+      <span className="font-medium">
+        {skipped} film{skipped === 1 ? '' : 's'}
+      </span>
+      {past ? ', which took ' : ' takes '}
+      <span className="font-medium">
+        {penalty} point{penalty === 1 ? '' : 's'}
+      </span>{' '}
+      off your own film&rsquo;s score. Each skipped film still gets one point from you.
+    </p>
+  )
+}
+
+/**
+ * The ranking itself, reorderable by dragging a row or by pressing its arrows.
+ *
+ * The drag is **pointer events**, which fire for touch, pen and mouse alike -- HTML5
+ * drag-and-drop fires for none of them on a phone, which is where this app is used.
+ * `touch-action: none` on the handle is what stops the browser treating the first
+ * vertical pixel as a scroll and stealing the gesture.
+ */
+function RankedList({
+  ranking,
+  byId,
+  onMove,
+  onRemove,
+}: {
+  ranking: readonly string[]
+  byId: Map<string, LineupFilmView>
+  onMove: (from: number, to: number) => void
+  onRemove: (submissionId: string) => void
+}) {
+  const rows = useRef<(HTMLLIElement | null)[]>([])
+  const [dragging, setDragging] = useState<number | null>(null)
+
+  if (ranking.length === 0) {
+    return (
+      <p className="border-ink/15 rounded-lg border border-dashed p-4 text-sm opacity-70">
+        Nothing ranked yet. Add films below, best first — anything you leave out is a skip.
+      </p>
+    )
+  }
+
+  /** The row the pointer is currently over, by its midpoint. */
+  const rowUnder = (clientY: number): number | null => {
+    for (let index = 0; index < ranking.length; index += 1) {
+      const box = rows.current[index]?.getBoundingClientRect()
+      if (box && clientY >= box.top && clientY <= box.bottom) return index
+    }
+    return null
+  }
+
+  return (
+    <ol className="flex flex-col gap-2">
+      {ranking.map((submissionId, index) => (
+        <li
+          key={submissionId}
+          ref={(node) => {
+            rows.current[index] = node
+          }}
+          className={`border-ink/15 flex items-center gap-2 rounded-lg border p-2 ${
+            dragging === index ? 'bg-ink/5' : ''
+          }`}
+        >
+          <span
+            // The drag handle. `aria-hidden` because the arrows beside it do the same
+            // job for anybody not using a pointer, and announcing an undraggable
+            // gripper to a screen reader is noise.
+            aria-hidden
+            onPointerDown={(event) => {
+              event.currentTarget.setPointerCapture(event.pointerId)
+              setDragging(index)
+            }}
+            onPointerMove={(event) => {
+              if (dragging === null) return
+              const over = rowUnder(event.clientY)
+              if (over !== null && over !== dragging) {
+                onMove(dragging, over)
+                setDragging(over)
+              }
+            }}
+            onPointerUp={() => setDragging(null)}
+            onPointerCancel={() => setDragging(null)}
+            className="flex min-h-12 w-8 shrink-0 cursor-grab touch-none items-center justify-center text-lg opacity-40"
+          >
+            ⠿
+          </span>
+          <span className="w-5 shrink-0 text-sm opacity-60">{index + 1}.</span>
+          <span className="min-w-0 flex-1 truncate text-sm">
+            {byId.get(submissionId)?.film.title ?? 'A film from this round'}
+          </span>
+          <button
+            type="button"
+            onClick={() => onMove(index, index - 1)}
+            disabled={index === 0}
+            aria-label={`Move ${byId.get(submissionId)?.film.title ?? 'this film'} up`}
+            className="border-ink/20 min-h-12 w-10 rounded-lg border text-base disabled:opacity-30"
+          >
+            ↑
+          </button>
+          <button
+            type="button"
+            onClick={() => onMove(index, index + 1)}
+            disabled={index === ranking.length - 1}
+            aria-label={`Move ${byId.get(submissionId)?.film.title ?? 'this film'} down`}
+            className="border-ink/20 min-h-12 w-10 rounded-lg border text-base disabled:opacity-30"
+          >
+            ↓
+          </button>
+          <button
+            type="button"
+            onClick={() => onRemove(submissionId)}
+            aria-label={`Skip ${byId.get(submissionId)?.film.title ?? 'this film'}`}
+            className="border-ink/20 min-h-12 w-10 rounded-lg border text-base"
+          >
+            ×
+          </button>
+        </li>
+      ))}
+    </ol>
+  )
+}
+
+/**
+ * "You have ranked this one but never said you watched it."
+ *
+ * A prompt, not a gate. SPEC.md § Edge cases: "Member ranks a film they never marked
+ * watched | Allowed; prompts for the reaction inline." It writes through the same
+ * watch route the lineup does, so there is one way to record a watch.
+ */
+function InlineReaction({ roundId, entry }: { roundId: string; entry: LineupFilmView }) {
+  const router = useRouter()
+  const [reaction, setReaction] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  const written = reactionLength(reaction)
+
+  const save = async (event: React.FormEvent) => {
+    event.preventDefault()
+    setBusy(true)
+    setError(null)
+    try {
+      await send(`/api/rounds/${roundId}/watches/${entry.submissionId}`, 'PUT', { reaction })
+      router.refresh()
+    } catch (caught) {
+      setError(
+        caught instanceof ApiError ? caught.message : 'Could not save what you said about this.',
+      )
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <form onSubmit={save} className="border-ink/15 flex flex-col gap-2 rounded-lg border p-3">
+      <p className="text-sm">
+        You have ranked <span className="font-medium">{entry.film.title}</span> without marking it
+        watched.
+      </p>
+      <ReactionField
+        submissionId={entry.submissionId}
+        value={reaction}
+        onChange={setReaction}
+        label="What did you make of it?"
+      />
+      <button
+        type="submit"
+        disabled={busy || written === 0 || written > reactionMaxLength}
+        className="border-ink/20 min-h-12 rounded-lg border px-4 text-base font-medium disabled:opacity-50"
+      >
+        {busy ? 'Saving…' : 'Mark watched'}
+      </button>
+      {error && (
+        <p role="alert" className="text-sm text-red-600 dark:text-red-400">
+          {error}
+        </p>
+      )}
+    </form>
+  )
+}

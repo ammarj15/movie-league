@@ -4,7 +4,8 @@ import { getSessionUserId } from '@/lib/auth'
 import { now } from '@/lib/clock'
 import { readRoundForMember, serialiseRound } from '@/lib/api/seasons'
 import { TmdbAttribution } from '@/app/tmdb-attribution'
-import { canRecordWatch, submittersAreVisible } from '@movie-league/core'
+import { canRecordWatch, canSubmitBallot, submittersAreVisible } from '@movie-league/core'
+import { Ballot } from './ballot'
 import { Lineup } from './lineup'
 import { SubmissionPanel } from './submission-panel'
 
@@ -14,8 +15,7 @@ import { SubmissionPanel } from './submission-panel'
  * `GET /api/rounds/:id` and this page go through the same `readRoundForMember`, so the
  * phase a member reads here and the phase the API will enforce against their next
  * request cannot disagree -- including the redaction, since the lineup rendered below
- * is the one the API built and not a second reading of the same rows. M7 adds the
- * ballot.
+ * is the one the API built and not a second reading of the same rows.
  */
 export default async function RoundPage({ params }: { params: Promise<{ id: string }> }) {
   const userId = await getSessionUserId()
@@ -30,6 +30,11 @@ export default async function RoundPage({ params }: { params: Promise<{ id: stri
 
   const { round, phase, schedule, league, viewer } = context
   const view = serialiseRound(round, phase, schedule, league.timeZone, viewer)
+
+  // Every phase the lineup is visible in EXCEPT `watching`, where there is a lineup
+  // but no ballot to cast and nothing yet to report. A member looking back at a round
+  // that has closed still sees what they ranked, or that they did not vote.
+  const votingHasStarted = phase !== 'watching'
 
   return (
     <main className="mx-auto flex min-h-dvh w-full max-w-md flex-col gap-8 px-5 py-10">
@@ -64,6 +69,21 @@ export default async function RoundPage({ params }: { params: Promise<{ id: stri
       )}
 
       {/*
+        The ballot sits above the lineup from the moment voting opens: it is the thing
+        a member came to the page to do, and SPEC.md § Vote step 3 wants the skip cost
+        in front of them rather than below three film cards. `view.ballot` carries
+        their own ranking and two counts, and nothing about anybody else.
+      */}
+      {votingHasStarted && view.lineup != null && view.ballot != null && (
+        <Ballot
+          roundId={round.id}
+          films={view.lineup}
+          ballot={view.ballot}
+          open={canSubmitBallot(phase)}
+        />
+      )}
+
+      {/*
         Null means there is no lineup to show yet, not an empty one -- the API's
         redaction, not a decision taken here. A page that rendered "no films" over a
         hidden lineup would be its own kind of lie. `!= null` rather than `!== null`
@@ -93,7 +113,7 @@ const whatIsHappening = (phase: string): string =>
     scheduled: 'This round has not opened yet.',
     watching:
       'The lineup is out. Watch what you can and leave a line on each one; voting opens when the window closes.',
-    voting: 'Voting is open. The ballot arrives in a later milestone.',
+    voting: 'Voting is open. Put the films in order below; anything you leave out is a skip.',
     awaiting_finalisation: 'Voting has closed. Results are being counted.',
     finalised: 'This round is done.',
     cancelled: 'This round was cancelled. A replacement was added to the end of the season.',
