@@ -251,7 +251,7 @@ export function renderNotification(
   if (!body) return null
 
   const href = `${context.siteUrl.replace(/\/$/u, '')}${body.action.path}`
-  const text = [...body.lines, '', `${body.action.label}: ${href}`].join('\n\n')
+  const text = [...body.lines, `${body.action.label}: ${href}`].join('\n\n')
 
   // Inline styles and a single column, because an email client is not a browser: there
   // is no stylesheet, no cascade worth relying on, and the window may be 320px wide.

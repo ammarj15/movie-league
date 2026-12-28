@@ -171,6 +171,23 @@ RESEND_API_KEY=
 EMAIL_FROM="Movie League <league@yourdomain.com>"
 ```
 
+**`EMAIL_FROM` must be on a domain verified in Resend, or `onboarding@resend.dev`.** Not your
+own mailbox: a `@gmail.com` sender is refused with `403 The gmail.com domain is not verified`,
+because nobody can verify gmail.com. The M9 live run hit exactly this. Until you have a
+domain, use:
+
+```
+EMAIL_FROM="Movie League <onboarding@resend.dev>"
+```
+
+which Resend accepts from any account and delivers **only to your own account address** — fine
+for proving the pipeline, useless for a real league.
+
+**Give the sending key the `sending_access` permission only.** It is the one the server holds,
+and sending is all it needs. Note the consequence for debugging: a restricted key answers
+`401 restricted_api_key` to `GET /domains`, so check verification in the dashboard rather than
+over the API.
+
 4. **Point Supabase auth at Resend.** This is not optional. Supabase has **two different
    email limits**, and both matter:
    - *Before* custom SMTP: the built-in sender delivers **only to members of your Supabase
@@ -261,8 +278,10 @@ sent, finalising a finalised round is a no-op, and the deadline write only fires
 derived deadline is later than the stored one.
 
 **If mail is not arriving**, check in this order: the job's run history for a non-200; the
-response body's `failed` and `errors`; then **Resend → Logs**, which shows every message the
-API accepted and what happened to it afterwards. A message that reached Resend and bounced is
+response body's `failed` and `errors`; the **Vercel function logs**, where the notifier writes
+`resend: <status> <Resend's own message>` for every refusal — that line is what names an
+unverified sender or a bad address; then **Resend → Logs**, which shows every message the API
+accepted and what happened to it afterwards. A message that reached Resend and bounced is
 a DNS or reputation problem, not an application one.
 
 **Why the deadlines still work if this job never runs at all.** Phase, deadlines and scores

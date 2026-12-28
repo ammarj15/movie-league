@@ -37,6 +37,13 @@ const timeoutMs = 5_000
  *
  * Nothing about the failure is thrown. The tick sends on behalf of a whole league, and
  * one member with a bad address must not cost the other four their mail.
+ *
+ * **The reason is logged, and only logged.** The first live run of this adapter came
+ * back `rejected` and said nothing more, and finding out why -- `EMAIL_FROM` was on an
+ * unverifiable domain -- took a hand-written `curl`. An operator reading `failed: 1` in
+ * a cron job's history has to be able to tell a bad address from a misconfigured
+ * sender. It goes to the server log rather than into the response, because Resend's
+ * body is somebody else's text and the response is read over HTTP.
  */
 async function sendWithResend(message: EmailMessage): Promise<SendOutcome> {
   let response: Response
@@ -56,12 +63,19 @@ async function sendWithResend(message: EmailMessage): Promise<SendOutcome> {
       }),
       signal: AbortSignal.timeout(timeoutMs),
     })
-  } catch {
+  } catch (error) {
     // Never reached, timed out, or aborted: Resend did not take the message.
+    console.error('resend: unreachable', error instanceof Error ? error.message : error)
     return 'unavailable'
   }
 
   if (response.ok) return 'sent'
+
+  // Read with a fallback: a gateway in front of Resend can answer with no body at all,
+  // and a logger that threw would turn a failed send into a failed tick.
+  const detail = await response.text().catch(() => '')
+  console.error(`resend: ${response.status} ${detail.slice(0, 500)}`)
+
   return response.status >= 500 ? 'unavailable' : 'rejected'
 }
 
