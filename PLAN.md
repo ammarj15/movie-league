@@ -993,6 +993,12 @@ The one thing with no production counterpart is `E2E_CLOCK_FILE`: when set, `lib
 reads the instant from a file on every call. A file rather than a control endpoint because
 Next does not promise a route handler and a Server Component share a module instance, and
 because Playwright's workers are separate processes from the setup that started the stack.
+It is **ignored outright when `VERCEL` is set**, so the deployed environment is not a place
+it can apply at all — a clock is not a small thing to hand over, since every deadline and
+every derived phase is a function of it. The two base URLs are checked too: https, or
+loopback, because what goes to them is a bearer token. Neither is a defence against someone
+who can already set environment variables on the server; both are locks on the variable
+reaching production by accident, which is the thing that happens.
 
 The database is a **real PostgreSQL 17** from `embedded-postgres`, initialised per run under
 the OS temp directory. No Docker, no daemon, no service container, and no secrets in CI.
@@ -1019,7 +1025,11 @@ the OS temp directory. No Docker, no daemon, no service container, and no secret
 - **The league page said "2 more members before a season can start." twice**, once in the
   season form and once under the invite panel — within a phone's height of each other. The
   suite refused to pick between two identical matches, which is how it was found. The
-  standalone line is now for members only; the commissioner reads it in the form.
+  standalone line is now for members only; the commissioner reads it in the form. This is
+  the one place M10 changed what a page renders rather than what a test asserts, and it is
+  worth saying plainly: the duplicate was a real defect at 375px, but the test is what
+  forced the question. A commissioner with enough members no longer sees "Enough members to
+  start a season." — the enabled button in the form below says it better.
 - **`awaiting_finalisation` is not reachable from a browser.** `isDueForFinalisation` is true
   for exactly that phase, so the page load that would render it finalises the round first and
   renders the results instead. The copy for it in the round view is defensive, not dead, but
@@ -1043,6 +1053,23 @@ that records instead of delivering, so `scheduler.spec.ts` runs the real tick ag
 league: 401 without the secret, three emails with it, and **nothing on the second and third
 run** — which is what the unique key on `notifications` is for and what nothing short of
 ticking twice can prove.
+
+### What the pre-review caught
+
+A fresh read-only subagent checked the diff against SPEC.md before this went up, and found
+four things, all now fixed:
+
+- a comment saying "three more are needed before a season can start" above an assertion of
+  **two** — three is the total, two is what a lone commissioner is short;
+- worked example **F** cited for a round nobody voted in, which is not F: F has A ranking one
+  film. The rule relied on is § Scoring's "submitted but ranked nothing" and "a round can end
+  with no winner";
+- `"It weakens nothing"` in `lib/env.ts` claimed more than the code did. The two base URLs
+  are now validated, and the comment states the threat model instead of asserting safety;
+- `E2E_CLOCK_FILE` shipping with no environment guard at all, and the signed-out `401`
+  asserted with a rationale SPEC.md does not give. The 401 is correct — the session is
+  resolved before the league is looked up, so a real id and an invented one get the same
+  bytes — and the spec now **asserts** that rather than assuming it.
 
 ### Known, and left alone
 

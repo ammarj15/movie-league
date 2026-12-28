@@ -13,12 +13,13 @@ import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-const { TMDB_API_BASE, RESEND_API_BASE, E2E_CLOCK_FILE } = process.env
+const { TMDB_API_BASE, RESEND_API_BASE, E2E_CLOCK_FILE, VERCEL } = process.env
 
 afterEach(() => {
   restore('TMDB_API_BASE', TMDB_API_BASE)
   restore('RESEND_API_BASE', RESEND_API_BASE)
   restore('E2E_CLOCK_FILE', E2E_CLOCK_FILE)
+  restore('VERCEL', VERCEL)
   vi.resetModules()
 })
 
@@ -61,6 +62,24 @@ describe('outbound base URLs', () => {
     expect(env.tmdbApiBase()).toBe('http://127.0.0.1:9001/3')
     expect(env.resendApiBase()).toBe('http://127.0.0.1:9002')
   })
+
+  it('refuse plaintext anywhere but loopback, because a bearer token goes there', async () => {
+    process.env.TMDB_API_BASE = 'http://tmdb.example.com/3'
+    await expect(async () => (await freshEnv()).tmdbApiBase()).rejects.toThrow(/must be https/u)
+
+    process.env.TMDB_API_BASE = 'https://tmdb.example.com/3'
+    expect((await freshEnv()).tmdbApiBase()).toBe('https://tmdb.example.com/3')
+  })
+
+  it('refuse something that is not a URL at all', async () => {
+    process.env.RESEND_API_BASE = 'api.resend.com'
+    await expect(async () => (await freshEnv()).resendApiBase()).rejects.toThrow(/is not a URL/u)
+  })
+
+  it('drop a trailing slash, since every caller appends a path', async () => {
+    process.env.RESEND_API_BASE = 'http://127.0.0.1:9002/'
+    expect((await freshEnv()).resendApiBase()).toBe('http://127.0.0.1:9002')
+  })
 })
 
 describe('the clock', () => {
@@ -93,6 +112,18 @@ describe('the clock', () => {
     writeFileSync(path, 'not json')
     process.env.E2E_CLOCK_FILE = path
 
+    const before = Date.now()
+    expect((await freshClock()).now().getTime()).toBeGreaterThanOrEqual(before)
+  })
+
+  it('is ignored on Vercel, however the variable got there', async () => {
+    const path = join(mkdtempSync(join(tmpdir(), 'clock-')), 'clock.json')
+    writeFileSync(path, JSON.stringify({ now: '2027-01-04T14:00:00.000Z' }))
+    process.env.E2E_CLOCK_FILE = path
+    process.env.VERCEL = '1'
+
+    // A readable file saying 2027, and the real time regardless. Nothing in this repo
+    // sets the variable on a deployment; this is the lock on it reaching one by accident.
     const before = Date.now()
     expect((await freshClock()).now().getTime()).toBeGreaterThanOrEqual(before)
   })

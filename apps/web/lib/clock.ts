@@ -53,10 +53,23 @@ function fileClock(path: string): Clock {
 /**
  * Resolved once. The variable is read at module load because it cannot change under a
  * running process, and because `getClock()` is called on the hot path of every request.
+ *
+ * **Ignored outright on Vercel**, which sets `VERCEL=1` in every deployment it runs.
+ * Nothing in this repo sets `E2E_CLOCK_FILE` there and nothing should, but a clock is
+ * not a small thing to hand over: every deadline, every derived phase and every
+ * finalisation in the app is a function of what this returns. The guard costs one
+ * comparison and removes the deployed environment from the list of places the override
+ * can possibly apply.
+ *
+ * It is a second lock, not the first. Setting an environment variable on a running
+ * server already means holding `DATABASE_URL` and every secret in `lib/env.ts` -- an
+ * attacker there has no need of this. What it protects against is the variable reaching
+ * production by accident: copied into a Vercel project alongside the ones that belong
+ * there, or inherited by a preview deployment from a shell that had it set.
  */
-const clock: Clock = process.env.E2E_CLOCK_FILE
-  ? fileClock(process.env.E2E_CLOCK_FILE)
-  : systemClock
+const clockFile = process.env.VERCEL ? undefined : process.env.E2E_CLOCK_FILE
+
+const clock: Clock = clockFile ? fileClock(clockFile) : systemClock
 
 export function getClock(): Clock {
   return clock

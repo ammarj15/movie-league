@@ -135,10 +135,20 @@ test('a signed-out visitor is sent to sign in, not told what is there', async ({
     await expect(page).toHaveURL(/\/sign-in$/u)
   }
 
-  // The API does not redirect -- a mobile client needs an answer, not a login page --
-  // and 401 is the right one: this is "you are signed out", which is a different fact
-  // from "there is no such league" and is not one a stranger learns anything from.
-  expect((await page.request.get(`/api/leagues/${league.id}`)).status()).toBe(401)
+  // The API does not redirect: a mobile client needs an answer, not a login page.
+  //
+  // It answers 401, which SPEC.md § Visibility rule 1 does not mention -- the rule is
+  // about a **non-member**, and this caller is not anybody yet. What matters is that it
+  // discloses nothing, and the reason it cannot is that the session is resolved before
+  // the league is looked up: a real league and an invented id get the same answer,
+  // byte for byte. Asserted, rather than taken on trust, because the day somebody moves
+  // the membership check above the session check is the day this becomes an oracle.
+  const real = await page.request.get(`/api/leagues/${league.id}`)
+  const invented = await page.request.get('/api/leagues/3f6c2b1e-0d4a-4f8b-9c7e-15a2d9b84c30')
+
+  expect(real.status()).toBe(401)
+  expect(invented.status()).toBe(401)
+  expect(await real.text()).toBe(await invented.text())
 
   await context.close()
   await league.close()

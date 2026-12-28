@@ -106,8 +106,10 @@ test('nobody can tell who picked what until the round finalises', async ({ brows
     await expect(anvilLightCard.getByText(`Picked by ${ada.displayName}`)).toBeVisible()
 
     // A round nobody voted in scores everybody 0 and has no winner -- SPEC.md § Scoring,
-    // worked example F. The reveal happens anyway: it is the round ending that releases
-    // the names, not anybody having earned anything.
+    // "submitted but ranked nothing" and "a round can end with no winner". (Not worked
+    // example F, which is the nearly-silent round where A does rank one film.) The
+    // reveal happens anyway: it is the round ending that releases the names, not
+    // anybody having earned anything.
     await expect(
       bruno.page.getByText('You did not vote in this round, so it scores you 0'),
     ).toBeVisible()

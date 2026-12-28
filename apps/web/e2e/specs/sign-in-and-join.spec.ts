@@ -89,7 +89,8 @@ test('create a league, invite, and join as a second user', async ({ browser }) =
 
   await expect(ada.page.getByRole('heading', { name: 'Joining Film Club' })).toBeVisible()
   await expect(ada.page.getByText('you are the commissioner')).toBeVisible()
-  // SPEC.md § Create a league: three more are needed before a season can start.
+  // SPEC.md § Starting a season requires 3 members -- three in total, so two more
+  // than the commissioner who just created the league.
   // Once, not twice: the commissioner reads this inside the season form, where the
   // button they cannot press yet is.
   await expect(ada.page.getByText('2 more members before a season can start.')).toHaveCount(1)
