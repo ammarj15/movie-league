@@ -138,8 +138,10 @@ export async function PUT(request: Request, context: Context): Promise<Response>
 function refuse(refusal: BallotRefusal): Response {
   switch (refusal) {
     case 'not_voting':
-      // Only reachable if the phase moved between the check above and here, which
-      // takes no database round trip -- kept because the refusal exists.
+      // Unreachable: `canSubmitBallot` is asked above against the same phase value,
+      // and nothing between them re-derives it. Named because the refusal exists and
+      // a core that grew a new reason to return it should fail the typecheck here
+      // rather than fall through to a 500.
       return conflict('round_not_voting', 'Voting is not open on this round.')
     case 'already_voted':
       return conflict(
