@@ -96,6 +96,11 @@ describe('a six-round season, driven by a fake clock', () => {
     times,
     // Three films, all in on the day the round opened.
     submittedAt: [0, 1, 2].map((n) => new Date(times.opensAt.getTime() + (n + 1) * 3_600_000)),
+    // Five active members, so three films is a round still waiting on two people.
+    // This test is about the calendar -- chaining six rounds across a DST boundary --
+    // and a league that closed early would never reach the deadlines being asserted.
+    // The early close has its own tests in round.test.ts.
+    activeMembers: 5,
   })
 
   it('walks scheduled -> submitting -> watching -> voting -> awaiting, six times', () => {

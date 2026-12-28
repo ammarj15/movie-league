@@ -37,12 +37,19 @@ const times: RoundTimes = {
 /** + 30 local days from the original deadline: 2027-02-06 20:00 local. */
 const backstop = new Date('2027-02-07T01:00:00Z')
 
+/**
+ * Five active members by default, so the three-film fixtures below are a round that is
+ * still waiting on two people. Early advancement needs *every* active member, and a
+ * default of three would silently close half this file's rounds the moment the third
+ * film landed.
+ */
 const round = (overrides: Partial<RoundState> = {}): RoundState => ({
   status: 'active',
   prompt: 'best heist movie',
   timeZone: ny,
   times,
   submittedAt: [],
+  activeMembers: 5,
   ...overrides,
 })
 
@@ -318,6 +325,176 @@ describe('the guarantee that a missing scheduler changes nothing', () => {
       const close = effectiveDeadlines(thin, now).submissionCloses.getTime()
       expect(close).toBeGreaterThanOrEqual(previous)
       previous = close
+    }
+  })
+})
+
+describe('a phase that ends when its work is done', () => {
+  /**
+   * SPEC.md § "A phase ends when its work is done". A deadline is a backstop, not a
+   * schedule: `submitting` ends the moment every active member has submitted, and the
+   * whole chain moves in with it so watching keeps its full 21 local days.
+   *
+   * A league of three, so "everyone" and "the three-film minimum" are the same number
+   * and the fixtures stay short. The 5-member case is the one below it.
+   */
+  const threeMember = (submittedAt: readonly Date[], overrides: Partial<RoundState> = {}) =>
+    round({ activeMembers: 3, submittedAt, ...overrides })
+
+  /** All three in, the last at 2027-01-06 04:00 local -- two days inside the deadline. */
+  const allIn = [
+    at('2027-01-05T12:00:00Z'),
+    at('2027-01-05T18:00:00Z'),
+    at('2027-01-06T09:00:00Z'),
+  ]
+  const lastFilm = at('2027-01-06T09:00:00Z')
+
+  it('reveals the lineup the instant the last member submits', () => {
+    expect(roundPhase(threeMember(allIn.slice(0, 2)), at('2027-01-06T08:59:59Z'))).toBe(
+      'submitting',
+    )
+    expect(roundPhase(threeMember(allIn), lastFilm)).toBe('watching')
+  })
+
+  it('gives watching its full 21 local days, measured from the actual close', () => {
+    // "A league of five who all submit on the first evening starts watching that
+    // evening rather than three days later, and nobody's watch window is shortened."
+    const schedule = effectiveDeadlines(threeMember(allIn), lastFilm)
+
+    expect(schedule.submissionsClosedAt.toISOString()).toBe(lastFilm.toISOString())
+    expect(schedule.votingOpens.getTime() - schedule.submissionsClosedAt.getTime()).toBe(
+      21 * 24 * 3_600_000,
+    )
+  })
+
+  it('finishes the round sooner, rather than only starting it sooner', () => {
+    // The stored chain has voting opening 2027-01-28 20:00 local and closing
+    // 2027-02-01 20:00. Closing two days early moves both in by the same two days.
+    const schedule = effectiveDeadlines(threeMember(allIn), lastFilm)
+
+    expect(schedule.votingOpens.toISOString()).toBe('2027-01-27T09:00:00.000Z')
+    expect(schedule.votingCloses.toISOString()).toBe('2027-01-31T09:00:00.000Z')
+    expect(schedule.votingOpens.getTime()).toBeLessThan(times.votingOpensAt.getTime())
+  })
+
+  it('walks the whole chain through at the earlier times', () => {
+    const full = threeMember(allIn)
+    expect(roundPhase(full, at('2027-01-27T08:59:59Z'))).toBe('watching')
+    expect(roundPhase(full, at('2027-01-27T09:00:00Z'))).toBe('voting')
+    expect(roundPhase(full, at('2027-01-31T08:59:59Z'))).toBe('voting')
+    expect(roundPhase(full, at('2027-01-31T09:00:00Z'))).toBe('awaiting_finalisation')
+  })
+
+  it('leaves the deadline itself exactly where it was', () => {
+    // The one min() in a document full of max(). What ends early is the PHASE; the
+    // deadline still only ever moves later, which is what keeps every other rule in
+    // this file monotone.
+    const schedule = effectiveDeadlines(threeMember(allIn), lastFilm)
+
+    expect(schedule.submissionCloses.toISOString()).toBe(times.submissionClosesAt.toISOString())
+    expect(schedule.closedEarlyAt?.toISOString()).toBe(lastFilm.toISOString())
+  })
+
+  it('reports no early close when the round is still waiting on someone', () => {
+    const schedule = effectiveDeadlines(round({ submittedAt: allIn }), lastFilm)
+
+    expect(schedule.closedEarlyAt).toBeNull()
+    expect(schedule.submissionsClosedAt.toISOString()).toBe(times.submissionClosesAt.toISOString())
+  })
+
+  it('is suspended by one quiet member, as it should be', () => {
+    // "One person who never submits means no early close, and the deadline and the
+    // auto-extension govern exactly as before. The feature speeds up a league that is
+    // keeping up; it does nothing for one that is not."
+    const waiting = round({ submittedAt: allIn })
+
+    expect(roundPhase(waiting, lastFilm)).toBe('submitting')
+    expect(roundPhase(waiting, at('2027-01-08T00:59:59Z'))).toBe('submitting')
+    expect(roundPhase(waiting, times.submissionClosesAt)).toBe('watching')
+  })
+
+  it('never closes a round that has not reached three films', () => {
+    // Belt and braces against a roster that should be impossible: a league cannot
+    // start a season with two members and cannot lose one mid-season. A round of two
+    // films is the degenerate case the minimum exists to prevent, and "everybody has
+    // submitted" must not be a way round it.
+    const two = round({ activeMembers: 2, submittedAt: allIn.slice(0, 2) })
+
+    expect(roundPhase(two, lastFilm)).toBe('submitting')
+    expect(effectiveDeadlines(two, lastFilm).closedEarlyAt).toBeNull()
+  })
+
+  it('beats a manual extension, deliberately', () => {
+    // SPEC.md: "If a commissioner extended a stuck round and the missing ballot then
+    // arrives, the round ends -- the extension existed to buy time for work that has
+    // now happened." The same applies to a stuck submission deadline.
+    const extended = threeMember(allIn, {
+      times: { ...times, submissionClosesAt: at('2027-03-02T01:00:00Z') },
+    })
+
+    expect(roundPhase(extended, lastFilm)).toBe('watching')
+    expect(effectiveDeadlines(extended, lastFilm).submissionsClosedAt.toISOString()).toBe(
+      lastFilm.toISOString(),
+    )
+  })
+
+  it('closes early against an auto-extended deadline too', () => {
+    // Three films, the last arriving a day after the original deadline, so the round
+    // had auto-extended to 2027-01-10 20:00 local. The close is still the film, not
+    // the extension -- and the chain runs 21 days from it.
+    const late = [at('2027-01-05T12:00:00Z'), at('2027-01-06T12:00:00Z'), at('2027-01-09T12:00:00Z')]
+    const schedule = effectiveDeadlines(threeMember(late), at('2027-01-09T12:00:00Z'))
+
+    expect(schedule.submissionCloses.toISOString()).toBe('2027-01-11T01:00:00.000Z')
+    expect(schedule.submissionsClosedAt.toISOString()).toBe('2027-01-09T12:00:00.000Z')
+    expect(schedule.votingOpens.toISOString()).toBe('2027-01-30T12:00:00.000Z')
+  })
+
+  it('still honours a voting deadline the commissioner pushed out by hand', () => {
+    // The hard case the early close has to coexist with. The stored voting_opens_at
+    // is a FLOOR, but the value a round is created with is only the template -- and
+    // if the template counted as a floor, closing early could never move anything.
+    // What makes them distinguishable is that all five timestamps are written
+    // together from `opens_at`, so only a human can put one LATER than the template.
+    const stuck = threeMember(allIn, {
+      times: { ...times, votingOpensAt: at('2027-02-20T01:00:00Z') },
+    })
+    const schedule = effectiveDeadlines(stuck, at('2027-02-01T00:00:00Z'))
+
+    expect(schedule.votingOpens.toISOString()).toBe('2027-02-20T01:00:00.000Z')
+    expect(roundPhase(stuck, at('2027-02-01T00:00:00Z'))).toBe('watching')
+    // And the cascade still carries the manual value downstream.
+    expect(schedule.votingCloses.toISOString()).toBe('2027-02-24T01:00:00.000Z')
+  })
+
+  it('is monotone: once the work is done the round never reopens', () => {
+    const full = threeMember(allIn)
+    let previous = ''
+    const order = ['submitting', 'watching', 'voting', 'awaiting_finalisation']
+
+    for (let hour = 0; hour <= 24 * 30; hour += 6) {
+      const phase = roundPhase(full, new Date(times.opensAt.getTime() + hour * 3_600_000))
+      if (previous !== '') {
+        expect(order.indexOf(phase)).toBeGreaterThanOrEqual(order.indexOf(previous))
+      }
+      previous = phase
+    }
+  })
+
+  it('derives the same answer whether or not a tick ever ran', () => {
+    // Nothing about the early close is persisted, so a missed tick has nothing to
+    // miss -- and a tick that DID run, writing the auto-extended deadline into the
+    // column, must not change the answer either. The round below extended once
+    // before its third film landed, so there is a value for a tick to have written.
+    const late = [at('2027-01-05T12:00:00Z'), at('2027-01-06T12:00:00Z'), at('2027-01-09T12:00:00Z')]
+    const lagging = threeMember(late)
+    const ticked = threeMember(late, {
+      times: { ...times, submissionClosesAt: at('2027-01-11T01:00:00Z') },
+    })
+
+    for (const iso of ['2027-01-09T12:00:00Z', '2027-01-20T00:00:00Z', '2027-01-30T12:00:00Z']) {
+      expect(effectiveDeadlines(lagging, at(iso))).toEqual(effectiveDeadlines(ticked, at(iso)))
+      expect(roundPhase(lagging, at(iso))).toBe(roundPhase(ticked, at(iso)))
     }
   })
 })
