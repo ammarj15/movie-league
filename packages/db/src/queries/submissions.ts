@@ -7,6 +7,7 @@
  */
 
 import { and, asc, eq, inArray, isNotNull, ne, sql } from 'drizzle-orm'
+import { canWithdrawSubmission } from '@movie-league/core'
 import type { Db } from '../client'
 import { films, rounds, seasons, submissions, type FilmRow, type SubmissionRow } from '../schema'
 
@@ -37,9 +38,13 @@ export interface FilmInput {
  * An upsert rather than an insert because every submission of a film goes through here,
  * and TMDB's data moves -- a trailer appears, a runtime is corrected. `cached_at` is
  * reset so a later milestone can age the cache out without having to guess.
+ *
+ * `now` is a parameter, like every other write in this package. `cached_at` is the
+ * column a cache-ageing rule will read, and a `new Date()` here would be the one write
+ * in the app the fake clock could not reach.
  */
-export async function cacheFilm(db: Db, film: FilmInput): Promise<FilmRow> {
-  const values = { ...film, cachedAt: new Date() }
+export async function cacheFilm(db: Db, film: FilmInput, now: Date): Promise<FilmRow> {
+  const values = { ...film, cachedAt: now }
 
   const [row] = await db
     .insert(films)
@@ -135,24 +140,49 @@ export async function putSubmission(db: Db, input: PutSubmissionInput): Promise<
   return row
 }
 
+export type WithdrawOutcome = 'withdrawn' | 'no_submission' | 'round_full'
+
 /**
- * Take a member's pick back out of a round. True if there was one to remove.
+ * Take a member's pick back out of a round.
  *
- * Whether they are *allowed* to is `canWithdrawSubmission`'s decision and the route's
- * to enforce -- SPEC.md blocks a withdrawal once the round has three films, because
- * dropping below the minimum would strand everybody else's work.
+ * The count and the delete are **one transaction behind a row lock on the round**,
+ * which is the whole point of this function existing rather than a bare DELETE. The
+ * route checks the same rule first, for a better message; but a third film committing
+ * between that check and this delete would otherwise drop a round that had just reached
+ * three back to two -- and in a league of three that means a round which had early-
+ * closed into `watching`, lineup revealed, deriving as `submitting` again.
+ *
+ * SPEC.md § "It is monotone, like everything else here" names "a submission cannot be
+ * withdrawn once the round has three" as one of the three facts that make the early
+ * close as stable as a stored timestamp. A check-then-delete does not provide it.
+ *
+ * The lock is taken on `rounds`, not on `submissions`: the thing being protected is a
+ * property of the round, and a concurrent INSERT has no row here to lock.
  */
 export async function withdrawSubmission(
   db: Db,
   roundId: string,
   userId: string,
-): Promise<boolean> {
-  const removed = await db
-    .delete(submissions)
-    .where(and(eq(submissions.roundId, roundId), eq(submissions.userId, userId)))
-    .returning({ id: submissions.id })
+): Promise<WithdrawOutcome> {
+  return db.transaction(async (tx) => {
+    const [round] = await tx
+      .select({ id: rounds.id })
+      .from(rounds)
+      .where(eq(rounds.id, roundId))
+      .for('update')
+      .limit(1)
+    if (!round) return 'no_submission'
 
-  return removed.length > 0
+    const inRound = await countSubmissions(tx, roundId)
+    if (!canWithdrawSubmission(inRound)) return 'round_full'
+
+    const removed = await tx
+      .delete(submissions)
+      .where(and(eq(submissions.roundId, roundId), eq(submissions.userId, userId)))
+      .returning({ id: submissions.id })
+
+    return removed.length > 0 ? 'withdrawn' : 'no_submission'
+  })
 }
 
 /**
@@ -162,9 +192,16 @@ export async function withdrawSubmission(
  * across all seasons."
  *
  * Two kinds of round are excluded, by the same predicate `countCountingRounds` uses: a
- * cancelled one, and one something else stands in for -- which is exactly a round that
- * expired. Neither happened. A round the commissioner threw away, or one that never
- * found three films, must not cost its members the films they picked for it.
+ * cancelled one, and one something else stands in for. Neither happened. A round the
+ * commissioner threw away, or one that never found three films, must not cost its
+ * members the films they picked for it.
+ *
+ * "Something stands in for it" is how an **expired** round is recognised, and it is not
+ * quite the same thing: the replacement is materialised lazily, so between a round
+ * expiring and the first request that needs the league's current round, its films are
+ * still counted as played. The window is narrow -- nobody can reach the replacement
+ * round's id without having gone through `resolveCurrentRound`, which materialises it --
+ * but it is a window, and the honest statement is "replaced", not "expired".
  *
  * The round being submitted to is excluded too. Otherwise a member's own pick would
  * block their own change of mind, and the in-round duplicate rule -- which has a

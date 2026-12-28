@@ -19,6 +19,16 @@ import { tmdbReadAccessToken } from '@/lib/env'
 
 const apiBase = 'https://api.themoviedb.org/3'
 
+/**
+ * How long we will wait for TMDB before calling it down.
+ *
+ * SPEC.md § Edge cases wants "a clear error" when TMDB is down, and a hang is not one.
+ * It matters more here than it would elsewhere: M1's connection pool is deliberately
+ * `max: 1` for serverless, so one request parked on a dead socket serialises the whole
+ * instance behind it.
+ */
+const timeoutMs = 8_000
+
 /** TMDB's image CDN. Public, and unrelated to the token -- a path is useless without it. */
 export const tmdbImageBase = 'https://image.tmdb.org/t/p'
 
@@ -85,8 +95,12 @@ async function get<T>(path: string, query: Record<string, string>): Promise<T | 
       // TMDB's catalogue is not news. Letting Next cache identical queries keeps us
       // well inside their rate limit when five people search "heat" the same evening.
       next: { revalidate: 3600 },
+      signal: AbortSignal.timeout(timeoutMs),
     })
   } catch (error) {
+    // Covers the timeout above as well as a refused connection or a DNS failure: all
+    // of them are "TMDB did not answer", and all of them have to become a sentence
+    // rather than an unhandled rejection in a route.
     throw new TmdbError(`TMDB could not be reached: ${(error as Error).message}`)
   }
 

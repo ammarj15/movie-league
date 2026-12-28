@@ -9,7 +9,7 @@ import {
   withdrawSubmission,
 } from '@movie-league/db'
 import { getDb } from '@/lib/db'
-import { badRequest, conflict, ok, readJsonBody } from '@/lib/api/respond'
+import { badRequest, conflict, ok, readJsonBody, serviceUnavailable } from '@/lib/api/respond'
 import { resolveRound, serialiseMySubmission, serialiseRound } from '@/lib/api/seasons'
 import { factsOf, refusalResponse } from '@/lib/api/submissions'
 import { getFilmDetail, TmdbError } from '@/lib/tmdb'
@@ -65,13 +65,15 @@ export async function PUT(request: Request, context: Context): Promise<Response>
     try {
       detail = await getFilmDetail(tmdbId)
     } catch (error) {
+      // The same status the search route gives for the same failure. A client
+      // branching on it should not have to know which route it called.
       if (error instanceof TmdbError) {
-        return conflict('unavailable', 'TMDB is unavailable right now. Try again in a minute.')
+        return serviceUnavailable('TMDB is unavailable right now. Try again in a minute.')
       }
       throw error
     }
     if (!detail) return badRequest('TMDB has no film with that id.', 'unknown_film')
-    film = await cacheFilm(getDb(), detail)
+    film = await cacheFilm(getDb(), detail, now)
   }
 
   const lineup = await listRoundSubmissions(getDb(), round.id)
@@ -90,7 +92,17 @@ export async function PUT(request: Request, context: Context): Promise<Response>
 
   let submission
   try {
-    submission = await putSubmission(getDb(), { roundId: round.id, userId, tmdbId, now })
+    // `film.tmdbId`, not the id that was asked for. TMDB redirects a merged id to its
+    // canonical record, which comes back under a DIFFERENT `id` -- so the row that was
+    // just cached, and the row the rules were run against, is this one. Writing the
+    // requested id instead would violate the foreign key and 500, on a film whose only
+    // crime was having been merged.
+    submission = await putSubmission(getDb(), {
+      roundId: round.id,
+      userId,
+      tmdbId: film.tmdbId,
+      now,
+    })
   } catch (error) {
     // Two members picking the same film in the same instant. The rule above already
     // refuses it politely; this is the database winning the race, and the answer the
@@ -151,7 +163,19 @@ export async function DELETE(_request: Request, context: Context): Promise<Respo
     )
   }
 
-  await withdrawSubmission(getDb(), round.id, userId)
+  // Checked again inside a row lock. The check above exists for the message; this is
+  // what stops a third film landing between the two and a withdrawal dropping a round
+  // that has already revealed its lineup back below three.
+  const outcome = await withdrawSubmission(getDb(), round.id, userId)
+  if (outcome === 'round_full') {
+    return conflict(
+      'round_full',
+      'This round already has three films, so picks can no longer be withdrawn.',
+    )
+  }
+  if (outcome === 'no_submission') {
+    return conflict('no_submission', 'You have not picked a film for this round.')
+  }
 
   const after = await resolveRound(id)
   if (!after.ok) return after.response

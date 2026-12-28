@@ -10,6 +10,13 @@
  *
  * It greps for the VALUES, not for variable names. A build inlines values, so a name
  * search finds nothing either way and would pass against a bundle with the key in it.
+ *
+ * **Scope: `.next/static`** -- the JavaScript a browser downloads. Deliberately not
+ * `.next/server`, which is server code and contains the secrets by design, so grepping
+ * it would fail every run. The gap that leaves is a secret passed as a PROP from a
+ * server component to a client one: that is serialised into the RSC payload at request
+ * time and appears in no build artifact. `tests/client-boundary.test.ts` is what covers
+ * it, by refusing to let a client module reach a secret in the first place.
  */
 
 import { execFileSync } from 'node:child_process'

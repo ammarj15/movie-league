@@ -700,6 +700,23 @@ rounds              id, season_id, index, prompt (nullable until set),
                     -- deadline LATER. That is how a commissioner's manual extension
                     -- survives the cascade, and why a lagging tick can never shorten
                     -- anyone's window.
+                    -- submission_closes_at is BOTH: it is the deadline the round is
+                    -- actually waiting for, generated three local days on at the
+                    -- deadline hour.
+                    -- voting_opens_at and voting_closes_at are ONLY a floor, and are
+                    -- therefore created at the EARLIEST instant each could ever fall:
+                    -- 21 and 25 local days past opens_at, where they would land if
+                    -- every member submitted the moment the round opened. Writing the
+                    -- duration template's prediction instead -- submission_closes_at
+                    -- + 21 -- puts them ABOVE the chain of any round that closes early,
+                    -- and max() then silently restores the deadline chain and cancels
+                    -- "A phase ends when its work is done" for every league that keeps
+                    -- up. A floor should hold a deadline open only because a human
+                    -- decided to; a template is not a decision. M5 corrected this.
+                    -- The consequence for the scheduler: NOTHING may ever persist a
+                    -- value into voting_opens_at or voting_closes_at except a
+                    -- commissioner's manual extension. A tick writing the deadline
+                    -- chain into either would be indistinguishable from one.
                     original_submission_deadline, extension_count,
                     -- extension_count RECORDS how many extensions have been announced.
                     -- It is never an input to scoring, phase, or the occurrence key --
@@ -728,8 +745,17 @@ rounds              id, season_id, index, prompt (nullable until set),
 
 films               tmdb_id (PK), title, release_year, runtime, overview,
                     poster_path, backdrop_path, director, lead_actor,
-                    collection_id, trailer_key, cached_at
-                    -- server-side TMDB cache; never fetched from the browser
+                    collection_id, collection_name, trailer_key, cached_at
+                    -- server-side TMDB cache; never fetched from the browser.
+                    -- collection_name is stored as well as the id because the overlap
+                    -- warning NAMES the collection, and a CHECK keeps the two present
+                    -- or absent together -- a row with an id and no name would produce
+                    -- a warning with nothing to say.
+                    -- director is the first crew member credited as such; lead_actor
+                    -- is TMDB's first cast entry, which is its billing order. Both are
+                    -- nullable: TMDB credits nobody on plenty of older films, and a
+                    -- null is NOT a match -- two films with no director do not share
+                    -- one.
 
 submissions         id, round_id, user_id, tmdb_id → films, created_at, updated_at
                     UNIQUE (round_id, user_id)   -- one film each
@@ -840,8 +866,16 @@ PATCH  /api/rounds/:id                commissioner: prompt (pre-open only) / dea
                                       rejects it rather than appearing to accept it.
 POST   /api/rounds/:id/cancel         commissioner: cancel a stalled round
 
-GET    /api/rounds/:id/search?q=      TMDB search, proxied server-side
-PUT    /api/rounds/:id/submission     create or change my pick (returns overlap warnings)
+GET    /api/rounds/:id/search?q=      TMDB search, proxied server-side. Results flag a
+                                      film the league has already PLAYED, and never one
+                                      picked in THIS round -- see rule 8 below.
+PUT    /api/rounds/:id/submission     create or change my pick. The overlap warning is a
+                                      CLICK-THROUGH: the first call is refused 409
+                                      `overlap_warning` carrying the overlaps and writes
+                                      nothing, and the same call with
+                                      `acknowledgeOverlap` goes through. A 200 with
+                                      warnings attached is a warning nobody reads.
+                                      Acknowledging never buys past the two real blocks.
 DELETE /api/rounds/:id/submission     withdraw; blocked once the round has 3 submissions
 
 PUT    /api/rounds/:id/watches/:sid   mark watched + reaction
@@ -876,6 +910,18 @@ These are **tested**, not merely intended. See PLAN.md milestone verification.
 6. **RLS is enabled on every table with no permissive policies.** Clients hold an anon key
    that can read nothing. The service-role key never leaves the server.
 7. **TMDB is proxied.** The API key is server-side only; the browser never sees it.
+   Membership is checked *before* TMDB is called, so a non-member holding a round id
+   cannot spend the rate limit either. Proven two ways: a test over the source that
+   fails if a `'use client'` module imports anything server-only, and a real production
+   build grepped for every secret's **value**.
+8. **Search must not become an oracle for the hidden lineup.** A search result may say
+   that the league has already *played* a film -- that is in finished rounds every
+   member can read -- and must never say that somebody has already *picked* one in the
+   round being submitted to. A flag there turns rule 2 into a typing exercise: search,
+   read the flags, repeat, until the lineup is reconstructed. The duplicate is refused
+   at submit time instead, one film at a time, which § Edge cases requires anyway.
+   The overlap warning is held to the same line: it names the shared director, actor or
+   collection, never the film and never the member.
 
 ---
 

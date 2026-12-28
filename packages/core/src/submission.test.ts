@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  canWithdrawSubmission,
   decideSubmission,
   findOverlaps,
   type FilmFacts,
@@ -225,5 +226,32 @@ describe('the click-through', () => {
     expect(
       decideSubmission(input({ playedTmdbIds: [949], acknowledgedOverlap: true })),
     ).toMatchObject({ refusal: 'already_played' })
+  })
+})
+
+describe('withdrawing a pick', () => {
+  // SPEC.md § Edge cases: "Member withdraws, dropping the round below 3 | Rejected.
+  // Withdrawal is blocked once the round has reached 3 submissions." The count includes
+  // the withdrawer's own film: three is the smallest round that can run, and letting it
+  // fall to two would strand everybody else's work.
+  const config = { minSubmissionsPerRound: 3 }
+
+  it('is allowed while the round is still short', () => {
+    expect(canWithdrawSubmission(0, config)).toBe(true)
+    expect(canWithdrawSubmission(1, config)).toBe(true)
+    expect(canWithdrawSubmission(2, config)).toBe(true)
+  })
+
+  it('is refused from the third film onwards', () => {
+    expect(canWithdrawSubmission(3, config)).toBe(false)
+    expect(canWithdrawSubmission(4, config)).toBe(false)
+    expect(canWithdrawSubmission(5, config)).toBe(false)
+  })
+
+  it('reads the minimum from config rather than a literal', () => {
+    expect(canWithdrawSubmission(3)).toBe(false)
+    expect(canWithdrawSubmission(2)).toBe(true)
+    // And moves with it, so a different minimum needs no second edit here.
+    expect(canWithdrawSubmission(3, { minSubmissionsPerRound: 4 })).toBe(true)
   })
 })

@@ -193,20 +193,24 @@ const roundView = async (round = roundId) =>
 
 /** Put a film in the round under somebody else's name, without going through TMDB. */
 const otherMemberPicks = async (userId: string, film: TmdbMovie, at: Date) => {
-  await cacheFilm(harness.db, {
-    tmdbId: film.id,
-    title: film.title,
-    releaseYear: Number(film.release_date.slice(0, 4)),
-    runtime: film.runtime ?? null,
-    overview: film.overview,
-    posterPath: film.poster_path,
-    backdropPath: film.backdrop_path ?? null,
-    director: film.credits?.crew.find((member) => member.job === 'Director')?.name ?? null,
-    leadActor: film.credits?.cast[0]?.name ?? null,
-    collectionId: film.belongs_to_collection?.id ?? null,
-    collectionName: film.belongs_to_collection?.name ?? null,
-    trailerKey: film.videos?.results[0]?.key ?? null,
-  })
+  await cacheFilm(
+    harness.db,
+    {
+      tmdbId: film.id,
+      title: film.title,
+      releaseYear: Number(film.release_date.slice(0, 4)),
+      runtime: film.runtime ?? null,
+      overview: film.overview,
+      posterPath: film.poster_path,
+      backdropPath: film.backdrop_path ?? null,
+      director: film.credits?.crew.find((member) => member.job === 'Director')?.name ?? null,
+      leadActor: film.credits?.cast[0]?.name ?? null,
+      collectionId: film.belongs_to_collection?.id ?? null,
+      collectionName: film.belongs_to_collection?.name ?? null,
+      trailerKey: film.videos?.results[0]?.key ?? null,
+    },
+    at,
+  )
   await putSubmission(harness.db, { roundId, userId, tmdbId: film.id, now: at })
 }
 
@@ -235,6 +239,22 @@ const secondRound = async (): Promise<string> => {
   atTime(new Date(two.opensAt.getTime() + 3_600_000))
   return two.id
 }
+
+// --- who may call these at all -----------------------------------------------------
+
+describe('a caller with no session', () => {
+  it('gets 401 from all three routes, and never reaches TMDB', async () => {
+    // 401 rather than 404: SPEC.md § Visibility rule 1 hides a league from people who
+    // are not in it, and saying "not found" to somebody who has not said who they are
+    // would answer a question they did not ask.
+    asUser(null)
+
+    expect((await search('heat')).status).toBe(401)
+    expect((await submit({ tmdbId: 949 })).status).toBe(401)
+    expect((await withdraw()).status).toBe(401)
+    expect(tmdbCalls).toEqual([])
+  })
+})
 
 // --- the search proxy ------------------------------------------------------------
 
@@ -280,6 +300,19 @@ describe('GET /api/rounds/:id/search', () => {
     expect((await search('')).status).toBe(400)
     expect((await search('   ')).status).toBe(400)
     expect(tmdbCalls).toEqual([])
+  })
+
+  it('says so clearly when TMDB sends something that is not JSON', async () => {
+    // A proxy in front of an upstream having a bad day. An unhandled parse error here
+    // would be a 500 and a stack trace; the member needs the same sentence as a 503.
+    asUser(ada)
+    vi.stubGlobal('fetch', () =>
+      Promise.resolve(new Response('<html>maintenance</html>', { status: 200 })),
+    )
+
+    const { status, body } = await search('heat')
+    expect(status).toBe(503)
+    expect(body).toMatchObject({ error: 'unavailable' })
   })
 
   it('says so clearly when TMDB is down', async () => {
@@ -445,6 +478,34 @@ describe('PUT /api/rounds/:id/submission', () => {
 
     asUser(ada)
     expect((await submit({ tmdbId: 949, acknowledgeOverlap: true })).status).toBe(409)
+  })
+
+  it('stores the film TMDB actually returned, not the id that was asked for', async () => {
+    // TMDB redirects a merged id to its canonical record, which comes back under a
+    // DIFFERENT `id`. The row that gets cached is that one, so writing the requested
+    // id instead violates the foreign key and 500s -- on a film whose only crime was
+    // having been merged. Found by the M5 pre-review.
+    asUser(ada)
+    vi.stubGlobal('fetch', (input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      if (/\/movie\/4242/u.test(url)) return Promise.resolve(Response.json(heat))
+      return Promise.resolve(new Response('Not Found', { status: 404 }))
+    })
+
+    const { status, body } = await submit({ tmdbId: 4242 })
+    expect(status).toBe(200)
+    expect(body).toMatchObject({ submission: { tmdbId: 949, film: { title: 'Heat' } } })
+  })
+
+  it('answers 503, not 409, when TMDB will not serve the detail', async () => {
+    // The same status the search route gives for the same failure. A client branching
+    // on it should not have to know which of our routes it happened to call.
+    asUser(ada)
+    tmdbDown = true
+
+    const { status, body } = await submit({ tmdbId: 949 })
+    expect(status).toBe(503)
+    expect(body).toMatchObject({ error: 'unavailable' })
   })
 
   it('refuses a film TMDB has never heard of', async () => {

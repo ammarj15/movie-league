@@ -12,13 +12,14 @@
  * covered without anybody remembering to add it here.
  */
 
-import { readdirSync, readFileSync, statSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 
-const appDir = fileURLToPath(new URL('../app', import.meta.url))
-const libDir = fileURLToPath(new URL('../lib', import.meta.url))
+const webDir = fileURLToPath(new URL('..', import.meta.url))
+const appDir = join(webDir, 'app')
+const libDir = join(webDir, 'lib')
 
 function sourceFiles(dir: string): string[] {
   return readdirSync(dir).flatMap((entry) => {
@@ -30,8 +31,56 @@ function sourceFiles(dir: string): string[] {
 
 const read = (path: string) => readFileSync(path, 'utf8')
 
-/** A module that ships to the browser: it, or something it imports, says 'use client'. */
-const isClientModule = (source: string) => /^\s*['"]use client['"]/mu.test(source)
+/** The file this specifier names, if it is one of ours and it exists. */
+function resolveLocal(specifier: string, from: string): string | null {
+  const base = specifier.startsWith('@/')
+    ? join(webDir, specifier.slice(2))
+    : specifier.startsWith('.')
+      ? join(dirname(from), specifier)
+      : null
+  if (base === null) return null
+
+  for (const candidate of [`${base}.ts`, `${base}.tsx`, join(base, 'index.ts')]) {
+    if (existsSync(candidate)) return candidate
+  }
+  return null
+}
+
+const importPattern = /from\s+['"]([^'"]+)['"]/gu
+
+const importsOf = (path: string): string[] =>
+  [...read(path).matchAll(importPattern)].map((match) => match[1] ?? '')
+
+/**
+ * Every module that ships to the browser: the ones carrying `'use client'`, and
+ * everything they import.
+ *
+ * The transitive part is the point. A client component importing one innocent helper
+ * that imports `@/lib/env` publishes the environment just as surely as importing it
+ * directly -- and an earlier version of this file claimed to follow imports while only
+ * matching each file's own directive. That claim was a comment that lied, which is a
+ * mistake DECISIONS.md already has an entry for.
+ */
+function clientModules(roots: readonly string[]): string[] {
+  const reached = new Set<string>(roots)
+  const queue = [...roots]
+
+  while (queue.length > 0) {
+    const path = queue.pop()
+    if (path === undefined) continue
+    for (const specifier of importsOf(path)) {
+      const resolved = resolveLocal(specifier, path)
+      if (resolved !== null && !reached.has(resolved)) {
+        reached.add(resolved)
+        queue.push(resolved)
+      }
+    }
+  }
+
+  return [...reached]
+}
+
+const declaresClient = (source: string) => /^\s*['"]use client['"]/mu.test(source)
 
 /**
  * Modules a client component must never import, and what each one would hand over.
@@ -50,10 +99,17 @@ const forbidden: readonly { specifier: string; because: string }[] = [
 
 describe('the client boundary', () => {
   const files = [...sourceFiles(appDir), ...sourceFiles(libDir)]
-  const clientFiles = files.filter((path) => isClientModule(read(path)))
+  const clientFiles = clientModules(files.filter((path) => declaresClient(read(path))))
 
   it('finds the client components, so an empty sweep cannot pass', () => {
     expect(clientFiles.length).toBeGreaterThan(5)
+  })
+
+  it('follows imports, so a helper in the middle cannot hide one', () => {
+    // Every client component reaches `lib/client/api.ts`, which declares no directive
+    // of its own. If the sweep stopped at the directive it would not be in this list,
+    // and a server-only import added to it would go unnoticed.
+    expect(clientFiles.some((path) => path.endsWith('lib/client/api.ts'))).toBe(true)
   })
 
   it('keeps every server-only module out of every client component', () => {

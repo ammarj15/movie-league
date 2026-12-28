@@ -218,16 +218,50 @@ async function latestLiveRound(db: Db, seasonId: string): Promise<RoundRow | nul
   return last ?? null
 }
 
-/** The instant the chain currently runs out to: the last round's voting close. */
-async function chainEnd(db: Db, seasonId: string): Promise<Date | null> {
+/**
+ * The instant the chain currently runs out to: the last round's **effective** voting
+ * close.
+ *
+ * Effective, not the stored column, and the distinction is load-bearing. Since M5 the
+ * stored `voting_closes_at` is a FLOOR written at the earliest instant it could ever
+ * fall -- `opens_at` + 25 local days -- while a round that waits out its deadline
+ * really closes at `opens_at` + 28. Reading the column would open the next round three
+ * days before this one finished, and SPEC.md § Round lifecycle opens with "Rounds are
+ * chained and never overlap… A league has at most one active round at any time".
+ *
+ * Found by the M5 pre-review. The test that should have caught it asserted the appended
+ * round opened at `roundOne.votingClosesAt` -- the very column whose meaning changed --
+ * so it passed on both sides of the regression.
+ */
+async function chainEnd(
+  db: Db,
+  seasonId: string,
+  timeZone: string,
+  now: Date,
+): Promise<Date | null> {
   const [last] = await db
-    .select({ votingClosesAt: rounds.votingClosesAt })
+    .select()
     .from(rounds)
     .where(eq(rounds.seasonId, seasonId))
     .orderBy(desc(rounds.index))
     .limit(1)
+  if (!last) return null
 
-  return last?.votingClosesAt ?? null
+  const [season] = await db
+    .select({ leagueId: seasons.leagueId })
+    .from(seasons)
+    .where(eq(seasons.id, seasonId))
+    .limit(1)
+  if (!season) return null
+
+  const state = stateOf(
+    last,
+    timeZone,
+    await getSubmissionTimes(db, last.id),
+    await countActiveMembers(db, season.leagueId),
+  )
+
+  return effectiveDeadlines(state, now).votingCloses
 }
 
 /**
@@ -381,7 +415,7 @@ export async function appendRound(
     const round = await appendRoundRow(tx, {
       seasonId,
       timeZone: league.timeZone,
-      now: (await chainEnd(tx, seasonId)) ?? input.now,
+      now: (await chainEnd(tx, seasonId, league.timeZone, input.now)) ?? input.now,
       prompt: input.prompt,
     })
 
