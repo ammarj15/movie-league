@@ -12,9 +12,11 @@ import {
 
 /**
  * SPEC.md § "Phase is derived, not stored". Everything here is a pure function of
- * `(prompt presence, stored deadlines, submissions ordered by created_at, now)` -- there
- * is no scheduler in this file and there does not need to be one, which is the property
- * the whole design exists to buy.
+ * `(prompt presence, stored deadlines, submissions ordered by created_at, active roster
+ * size, now)` -- there is no scheduler in this file and there does not need to be one,
+ * which is the property the whole design exists to buy. The roster size joined the list
+ * in M5, when a phase first gained a way to end early; it is a row the database already
+ * holds, so nothing here became a scheduler's decision.
  *
  * The fixture is a New York league whose round 1 opens 2027-01-04 10:00 local. January
  * is deliberate: the arithmetic here is about extensions and phases, and a DST boundary
@@ -27,11 +29,19 @@ const times: RoundTimes = {
   opensAt: new Date('2027-01-04T15:00:00Z'),
   // 2027-01-07 20:00 local, three local days on at the deadline hour.
   submissionClosesAt: new Date('2027-01-08T01:00:00Z'),
-  // + 21 local days.
-  votingOpensAt: new Date('2027-01-29T01:00:00Z'),
-  // + 4 local days.
-  votingClosesAt: new Date('2027-02-02T01:00:00Z'),
+  // The two voting timestamps are FLOORS, written by planRound at the earliest instant
+  // they could ever fall: 21 and 25 local days past `opensAt`, where they would land if
+  // every member submitted the moment the round opened. They are not where voting
+  // actually opens on a round that runs its deadline out -- that is the cascade below.
+  votingOpensAt: new Date('2027-01-25T15:00:00Z'),
+  votingClosesAt: new Date('2027-01-29T15:00:00Z'),
   originalSubmissionDeadline: new Date('2027-01-08T01:00:00Z'),
+}
+
+/** Where the chain actually falls for a round that waits out its deadline. */
+const cascade = {
+  votingOpens: new Date('2027-01-29T01:00:00Z'),
+  votingCloses: new Date('2027-02-02T01:00:00Z'),
 }
 
 /** + 30 local days from the original deadline: 2027-02-06 20:00 local. */
@@ -88,13 +98,13 @@ describe('the phase a round is in', () => {
   it('is watching until voting opens, then voting', () => {
     const full = round({ submittedAt: threeBy('2027-01-06T09:00:00Z') })
     expect(roundPhase(full, at('2027-01-29T00:59:59Z'))).toBe('watching')
-    expect(roundPhase(full, times.votingOpensAt)).toBe('voting')
+    expect(roundPhase(full, cascade.votingOpens)).toBe('voting')
   })
 
   it('awaits finalisation once voting closes', () => {
     const full = round({ submittedAt: threeBy('2027-01-06T09:00:00Z') })
     expect(roundPhase(full, at('2027-02-02T00:59:59Z'))).toBe('voting')
-    expect(roundPhase(full, times.votingClosesAt)).toBe('awaiting_finalisation')
+    expect(roundPhase(full, cascade.votingCloses)).toBe('awaiting_finalisation')
   })
 
   it('reports the two stored statuses whatever the clock says', () => {
@@ -168,13 +178,13 @@ describe('a round that cannot fill', () => {
 })
 
 describe('the effective deadlines', () => {
-  it('leaves a round that filled on time exactly as stored', () => {
+  it('leaves a round that filled on time on the template chain', () => {
     const full = round({ submittedAt: threeBy('2027-01-06T09:00:00Z') })
     const schedule = effectiveDeadlines(full, at('2027-01-06T10:00:00Z'))
 
     expect(schedule.submissionCloses.toISOString()).toBe(times.submissionClosesAt.toISOString())
-    expect(schedule.votingOpens.toISOString()).toBe(times.votingOpensAt.toISOString())
-    expect(schedule.votingCloses.toISOString()).toBe(times.votingClosesAt.toISOString())
+    expect(schedule.votingOpens.toISOString()).toBe(cascade.votingOpens.toISOString())
+    expect(schedule.votingCloses.toISOString()).toBe(cascade.votingCloses.toISOString())
     expect(schedule.extensionIndex).toBe(0)
   })
 
@@ -342,11 +352,7 @@ describe('a phase that ends when its work is done', () => {
     round({ activeMembers: 3, submittedAt, ...overrides })
 
   /** All three in, the last at 2027-01-06 04:00 local -- two days inside the deadline. */
-  const allIn = [
-    at('2027-01-05T12:00:00Z'),
-    at('2027-01-05T18:00:00Z'),
-    at('2027-01-06T09:00:00Z'),
-  ]
+  const allIn = [at('2027-01-05T12:00:00Z'), at('2027-01-05T18:00:00Z'), at('2027-01-06T09:00:00Z')]
   const lastFilm = at('2027-01-06T09:00:00Z')
 
   it('reveals the lineup the instant the last member submits', () => {
@@ -374,7 +380,7 @@ describe('a phase that ends when its work is done', () => {
 
     expect(schedule.votingOpens.toISOString()).toBe('2027-01-27T09:00:00.000Z')
     expect(schedule.votingCloses.toISOString()).toBe('2027-01-31T09:00:00.000Z')
-    expect(schedule.votingOpens.getTime()).toBeLessThan(times.votingOpensAt.getTime())
+    expect(schedule.votingOpens.getTime()).toBeLessThan(cascade.votingOpens.getTime())
   })
 
   it('walks the whole chain through at the earlier times', () => {
@@ -442,7 +448,11 @@ describe('a phase that ends when its work is done', () => {
     // Three films, the last arriving a day after the original deadline, so the round
     // had auto-extended to 2027-01-10 20:00 local. The close is still the film, not
     // the extension -- and the chain runs 21 days from it.
-    const late = [at('2027-01-05T12:00:00Z'), at('2027-01-06T12:00:00Z'), at('2027-01-09T12:00:00Z')]
+    const late = [
+      at('2027-01-05T12:00:00Z'),
+      at('2027-01-06T12:00:00Z'),
+      at('2027-01-09T12:00:00Z'),
+    ]
     const schedule = effectiveDeadlines(threeMember(late), at('2027-01-09T12:00:00Z'))
 
     expect(schedule.submissionCloses.toISOString()).toBe('2027-01-11T01:00:00.000Z')
@@ -486,7 +496,11 @@ describe('a phase that ends when its work is done', () => {
     // miss -- and a tick that DID run, writing the auto-extended deadline into the
     // column, must not change the answer either. The round below extended once
     // before its third film landed, so there is a value for a tick to have written.
-    const late = [at('2027-01-05T12:00:00Z'), at('2027-01-06T12:00:00Z'), at('2027-01-09T12:00:00Z')]
+    const late = [
+      at('2027-01-05T12:00:00Z'),
+      at('2027-01-06T12:00:00Z'),
+      at('2027-01-09T12:00:00Z'),
+    ]
     const lagging = threeMember(late)
     const ticked = threeMember(late, {
       times: { ...times, submissionClosesAt: at('2027-01-11T01:00:00Z') },
@@ -545,12 +559,12 @@ describe('what the commissioner may do to a round', () => {
     // SPEC.md: "The API rejects it rather than appearing to accept it." The
     // derivation would silently ignore an earlier value, which looks to the
     // commissioner like it worked.
-    const stored = times.votingClosesAt
+    const stored = cascade.votingCloses
     expect(canExtendDeadline(stored, at('2027-02-03T01:00:00Z'))).toBe(true)
     expect(canExtendDeadline(stored, at('2027-02-01T01:00:00Z'))).toBe(false)
   })
 
   it('refuses a deadline that does not move', () => {
-    expect(canExtendDeadline(times.votingClosesAt, new Date(times.votingClosesAt))).toBe(false)
+    expect(canExtendDeadline(cascade.votingCloses, new Date(cascade.votingCloses))).toBe(false)
   })
 })
