@@ -9,7 +9,15 @@
 import { and, asc, eq, inArray, isNotNull, ne, sql } from 'drizzle-orm'
 import { canWithdrawSubmission } from '@movie-league/core'
 import type { Db } from '../client'
-import { films, rounds, seasons, submissions, type FilmRow, type SubmissionRow } from '../schema'
+import {
+  films,
+  profiles,
+  rounds,
+  seasons,
+  submissions,
+  type FilmRow,
+  type SubmissionRow,
+} from '../schema'
 
 /** A write refused by a rule this module owns, as opposed to one the database caught. */
 export class SubmissionError extends Error {
@@ -27,6 +35,12 @@ export interface FilmInput {
   readonly backdropPath: string | null
   readonly director: string | null
   readonly leadActor: string | null
+  /**
+   * TMDB's billed cast, capped at `castCachedPerFilm`. `leadActor` is its first entry
+   * and the CHECK `films_lead_actor_is_top_billed` keeps the two from disagreeing --
+   * one is a rule's input and the other is a card's content, but they are one fact.
+   */
+  readonly topCast: readonly string[]
   readonly collectionId: number | null
   readonly collectionName: string | null
   readonly trailerKey: string | null
@@ -44,7 +58,7 @@ export interface FilmInput {
  * in the app the fake clock could not reach.
  */
 export async function cacheFilm(db: Db, film: FilmInput, now: Date): Promise<FilmRow> {
-  const values = { ...film, cachedAt: now }
+  const values = { ...film, topCast: [...film.topCast], cachedAt: now }
 
   const [row] = await db
     .insert(films)
@@ -244,6 +258,36 @@ export async function countSubmissions(db: Db, roundId: string): Promise<number>
     .where(eq(submissions.roundId, roundId))
 
   return tally?.films ?? 0
+}
+
+export interface SubmitterName {
+  readonly submissionId: string
+  readonly userId: string
+  readonly displayName: string
+}
+
+/**
+ * Who picked what, by name.
+ *
+ * **Finalised rounds only.** SPEC.md § Visibility rule 2 makes submitter identity a
+ * security property until `round_results` is written, and `submittersAreVisible` in
+ * core is the predicate a caller must ask first. It is a separate function from
+ * `listRoundSubmissions` rather than a join added to it for exactly that reason: the
+ * lineup every member reads during `watching` goes through the other one, and the two
+ * shapes should not be one copy-paste apart.
+ */
+export async function listRoundSubmitters(db: Db, roundId: string): Promise<SubmitterName[]> {
+  const rows = await db
+    .select({
+      submissionId: submissions.id,
+      userId: submissions.userId,
+      displayName: profiles.displayName,
+    })
+    .from(submissions)
+    .innerJoin(profiles, eq(submissions.userId, profiles.id))
+    .where(eq(submissions.roundId, roundId))
+
+  return rows
 }
 
 /** The films named by a set of tmdb ids, for the overlap check. */

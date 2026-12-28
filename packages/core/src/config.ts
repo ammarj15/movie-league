@@ -47,6 +47,12 @@ export const watchingDays = 21
 export const votingDays = 4
 export const deadlineHourLocal = 20
 
+/**
+ * How many of TMDB's billed cast we keep, for the film card SPEC.md § Watch describes.
+ * Four names is what fits beside a poster at 375px; the rest is a page of credits.
+ */
+export const castCachedPerFilm = 4
+
 /** A short round extends by this much, repeatedly, until the backstop caps it. */
 export const extensionIncrementDays = 3
 export const backstopDays = 30
@@ -67,6 +73,7 @@ export const config = {
   watchingDays,
   votingDays,
   deadlineHourLocal,
+  castCachedPerFilm,
   extensionIncrementDays,
   backstopDays,
 } as const

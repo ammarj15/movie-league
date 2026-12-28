@@ -15,6 +15,7 @@ export {
   watchingDays,
   votingDays,
   deadlineHourLocal,
+  castCachedPerFilm,
   extensionIncrementDays,
   backstopDays,
 } from './config'

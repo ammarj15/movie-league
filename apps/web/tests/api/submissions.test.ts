@@ -205,6 +205,7 @@ const otherMemberPicks = async (userId: string, film: TmdbMovie, at: Date) => {
       backdropPath: film.backdrop_path ?? null,
       director: film.credits?.crew.find((member) => member.job === 'Director')?.name ?? null,
       leadActor: film.credits?.cast[0]?.name ?? null,
+      topCast: film.credits?.cast.map((member) => member.name) ?? [],
       collectionId: film.belongs_to_collection?.id ?? null,
       collectionName: film.belongs_to_collection?.name ?? null,
       trailerKey: film.videos?.results[0]?.key ?? null,

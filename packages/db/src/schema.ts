@@ -16,6 +16,7 @@ import { sql } from 'drizzle-orm'
 import {
   boolean,
   check,
+  foreignKey,
   index,
   integer,
   pgEnum,
@@ -278,8 +279,16 @@ export const films = pgTable(
     backdropPath: text('backdrop_path'),
     /** Null when TMDB credits nobody, which is common on older and smaller films. */
     director: text('director'),
-    /** Top-billed: TMDB's first cast entry. */
+    /** Top-billed: TMDB's first cast entry. The overlap warning compares this one. */
     leadActor: text('lead_actor'),
+    /**
+     * The first few names of TMDB's cast, in its billing order, for the film card.
+     *
+     * SPEC.md § Watch asks a card to show "director, cast", and `lead_actor` alone is
+     * not a cast. Capped at `castCachedPerFilm` rather than stored whole: a card shows
+     * four names, and caching a hundred would be caching a page of credits.
+     */
+    topCast: text('top_cast').array().notNull().default([]),
     collectionId: integer('collection_id'),
     collectionName: text('collection_name'),
     /** A YouTube key, not a URL. Null when TMDB has no trailer. */
@@ -296,6 +305,16 @@ export const films = pgTable(
     check(
       'films_collection_id_matches_name',
       sql`(${table.collectionId} IS NULL) = (${table.collectionName} IS NULL)`,
+    ),
+    // `lead_actor` is a rule's input and `top_cast` is a card's content, and they are
+    // the same fact: TMDB's first cast entry. Two columns holding one fact stay honest
+    // about each other here, as above -- otherwise a refreshed cache could warn a
+    // member that a film "also stars" somebody the card beside it does not list.
+    // IS NOT DISTINCT FROM, because both sides are null on a film TMDB credits nobody
+    // for, and `= NULL` is not a comparison that holds.
+    check(
+      'films_lead_actor_is_top_billed',
+      sql`${table.leadActor} IS NOT DISTINCT FROM ${table.topCast}[1]`,
     ),
   ],
 ).enableRLS()
@@ -333,12 +352,67 @@ export const submissions = pgTable(
   (table) => [
     unique('submissions_one_per_member_per_round').on(table.roundId, table.userId),
     unique('submissions_one_film_per_round').on(table.roundId, table.tmdbId),
+    // Not a rule of its own: it is what `watches_submission_in_round` references. A
+    // foreign key can only point at a unique constraint, and the guarantee being
+    // bought is that a watch cannot name one round and a film from another.
+    unique('submissions_id_with_round').on(table.id, table.roundId),
     // "When did each film in this round arrive" is asked on every page load of a live
     // round, because the phase is derived from exactly that.
     index('submissions_round_created_idx').on(table.roundId, table.createdAt),
     // "Has this league played this film before" walks every submission of every round
     // of every season, through `rounds`.
     index('submissions_tmdb_id_idx').on(table.tmdbId),
+  ],
+).enableRLS()
+
+/**
+ * "I watched this, and here is my one line about it."
+ *
+ * A row exists only when a member really has watched a film. SPEC.md § Watch step 3:
+ * "leaving it blank simply means no watch is recorded, i.e. you haven't seen it" --
+ * so the absence of a row is the meaningful state, and an empty `reaction` would be a
+ * third state that means neither thing. The CHECK is what stops it ever existing; the
+ * API refuses a blank before it gets this far, and `validateReaction` in core owns the
+ * sentence a member reads.
+ *
+ * `round_id` is stored as well as `submission_id`, which names a round of its own.
+ * It is the uniqueness key -- one reaction per member per film per round -- and it is
+ * what "every watch in this round" is read by on results night, without a join. The
+ * two cannot disagree: `watches_submission_in_round` is a composite foreign key
+ * against `(id, round_id)` on submissions, so a row naming one round and a submission
+ * from another will not insert.
+ */
+export const watches = pgTable(
+  'watches',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    roundId: uuid('round_id')
+      .notNull()
+      .references(() => rounds.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => profiles.id),
+    /**
+     * The film watched. Its foreign key is the composite one below rather than a
+     * second key on this column alone: one key, and it carries the extra guarantee.
+     * A withdrawn submission takes its watches with it -- the film is no longer in
+     * the round, so a reaction to it has nothing left to attach to.
+     */
+    submissionId: uuid('submission_id').notNull(),
+    reaction: text('reaction').notNull(),
+    createdAt: createdAt(),
+  },
+  (table) => [
+    unique('watches_one_per_member_per_film').on(table.roundId, table.userId, table.submissionId),
+    check('watches_reaction_not_blank', sql`btrim(${table.reaction}) <> ''`),
+    foreignKey({
+      name: 'watches_submission_in_round',
+      columns: [table.submissionId, table.roundId],
+      foreignColumns: [submissions.id, submissions.roundId],
+    }).onDelete('cascade'),
+    // Results night reads every watch in one round at once, and so does the round
+    // page for one member.
+    index('watches_round_user_idx').on(table.roundId, table.userId),
   ],
 ).enableRLS()
 
@@ -350,6 +424,7 @@ export const schema = {
   rounds,
   films,
   submissions,
+  watches,
   memberRole,
   memberStatus,
   seasonStatus,
@@ -363,6 +438,7 @@ export type SeasonRow = typeof seasons.$inferSelect
 export type RoundRow = typeof rounds.$inferSelect
 export type FilmRow = typeof films.$inferSelect
 export type SubmissionRow = typeof submissions.$inferSelect
+export type WatchRow = typeof watches.$inferSelect
 export type MemberRole = (typeof memberRole.enumValues)[number]
 export type MemberStatus = (typeof memberStatus.enumValues)[number]
 export type SeasonStatus = (typeof seasonStatus.enumValues)[number]

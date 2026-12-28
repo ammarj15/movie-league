@@ -50,6 +50,7 @@ const heat: FilmInput = {
   backdropPath: '/pfnKVvhnBjEGjcU5xbCSR5MGNjI.jpg',
   director: 'Michael Mann',
   leadActor: 'Al Pacino',
+  topCast: ['Al Pacino', 'Robert De Niro', 'Val Kilmer'],
   collectionId: null,
   collectionName: null,
   trailerKey: 'I4Lro0bPgt8',
@@ -62,6 +63,7 @@ const godfather: FilmInput = {
   releaseYear: 1972,
   director: 'Francis Ford Coppola',
   leadActor: 'Marlon Brando',
+  topCast: ['Marlon Brando', 'Al Pacino', 'James Caan'],
   collectionId: 230,
   collectionName: 'The Godfather Collection',
 }
@@ -73,6 +75,7 @@ const ronin: FilmInput = {
   releaseYear: 1998,
   director: 'John Frankenheimer',
   leadActor: 'Robert De Niro',
+  topCast: ['Robert De Niro', 'Jean Reno', 'Natascha McElhone'],
 }
 
 beforeEach(async () => {
@@ -154,6 +157,29 @@ describe('the film cache', () => {
         cacheFilm(harness.db, { ...heat, collectionName: 'The Godfather Collection' }, cachedAt),
       ),
     ).toContain('films_collection_id_matches_name')
+  })
+
+  it('refuses a lead actor who is not the first name in the billed cast', async () => {
+    // One fact in two columns: `lead_actor` is what the overlap warning compares and
+    // `top_cast` is what the film card lists. If a refresh could move one without the
+    // other, a member could be warned that a film "also stars" somebody the card
+    // beside it does not mention.
+    expect(
+      await rejectionMessage(
+        cacheFilm(harness.db, { ...heat, topCast: ['Robert De Niro', 'Al Pacino'] }, cachedAt),
+      ),
+    ).toContain('films_lead_actor_is_top_billed')
+
+    expect(
+      await rejectionMessage(cacheFilm(harness.db, { ...heat, topCast: [] }, cachedAt)),
+    ).toContain('films_lead_actor_is_top_billed')
+  })
+
+  it('accepts a film TMDB credits nobody for', async () => {
+    // Null lead actor beside an empty cast is the other pairing the CHECK allows,
+    // and it is common: TMDB has no cast at all for plenty of older films.
+    await cacheFilm(harness.db, { ...heat, leadActor: null, topCast: [] }, cachedAt)
+    expect(await getFilm(harness.db, 949)).toMatchObject({ leadActor: null, topCast: [] })
   })
 })
 
