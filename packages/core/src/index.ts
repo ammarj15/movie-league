@@ -20,6 +20,7 @@ export {
   filmCacheDays,
   extensionIncrementDays,
   backstopDays,
+  deadlineWarningHours,
 } from './config'
 export { fixedClock, mutableClock, type Clock, type MutableClock } from './clock'
 export {
@@ -91,6 +92,17 @@ export {
   type RoundTimes,
   type RoundTimingConfig,
 } from './round'
+export {
+  dueNotifications,
+  notificationKinds,
+  type DueNotification,
+  type ExtendedDeadline,
+  type LeagueNotificationFacts,
+  type NotificationConfig,
+  type NotificationKind,
+  type NotificationSubjectType,
+  type RoundNotificationFacts,
+} from './notifications'
 export {
   isDueForFinalisation,
   seasonNeedsAnotherRound,

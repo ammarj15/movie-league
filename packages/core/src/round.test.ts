@@ -268,6 +268,50 @@ describe('the effective deadlines', () => {
     expect(schedule.votingCloses.toISOString()).toBe('2027-02-20T01:00:00.000Z')
     expect(roundPhase(stuck, at('2027-02-10T00:00:00Z'))).toBe('voting')
   })
+
+  /**
+   * The three `auto*` values are the same deadlines before `max()` with the stored
+   * column: where the rules alone put them. They exist so that M9 can DETECT a manual
+   * extension rather than record one -- a stored deadline strictly above its automatic
+   * value can only have been put there by a human, because nothing else is allowed to
+   * write one. See SPEC.md § Data model on `voting_opens_at`.
+   */
+  describe('the deadlines before any human touched them', () => {
+    it('reports the floors as below the cascade, so a floor is never mistaken for a decision', () => {
+      const waiting = round({ submittedAt: threeBy('2027-01-06T09:00:00Z') })
+      const schedule = effectiveDeadlines(waiting, at('2027-01-09T00:00:00Z'))
+
+      expect(schedule.autoSubmissionCloses).toEqual(times.submissionClosesAt)
+      expect(schedule.autoVotingOpens.toISOString()).toBe(cascade.votingOpens.toISOString())
+      expect(schedule.autoVotingCloses.toISOString()).toBe(cascade.votingCloses.toISOString())
+      expect(schedule.autoVotingOpens.getTime()).toBeGreaterThan(times.votingOpensAt.getTime())
+    })
+
+    it('leaves the automatic value below a deadline the commissioner pushed out', () => {
+      const stuck = round({
+        submittedAt: threeBy('2027-01-06T09:00:00Z'),
+        times: { ...times, votingClosesAt: at('2027-02-20T01:00:00Z') },
+      })
+      const schedule = effectiveDeadlines(stuck, at('2027-02-02T00:00:00Z'))
+
+      expect(schedule.votingCloses.toISOString()).toBe('2027-02-20T01:00:00.000Z')
+      expect(schedule.autoVotingCloses.toISOString()).toBe(cascade.votingCloses.toISOString())
+    })
+
+    /**
+     * An extension the tick has persisted must read as automatic, or every later tick
+     * would announce it again as the commissioner's doing.
+     */
+    it('equals the stored column once the tick has persisted an extension', () => {
+      const extended = round({
+        times: { ...times, submissionClosesAt: at('2027-01-11T01:00:00Z') },
+      })
+      const schedule = effectiveDeadlines(extended, at('2027-01-09T00:00:00Z'))
+
+      expect(schedule.autoSubmissionCloses.toISOString()).toBe('2027-01-11T01:00:00.000Z')
+      expect(schedule.submissionCloses.toISOString()).toBe('2027-01-11T01:00:00.000Z')
+    })
+  })
 })
 
 describe('the guarantee that a missing scheduler changes nothing', () => {
