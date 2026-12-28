@@ -1,5 +1,6 @@
 'use client'
 
+import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { useState } from 'react'
 import { addLocalDays } from '@movie-league/core'
@@ -16,6 +17,9 @@ export interface RoundView {
   readonly votingClosesAt: string
   readonly expiresAt: string
   readonly extensionIndex: number
+  readonly submissionCount: number
+  readonly activeMembers: number
+  readonly hasMySubmission: boolean
 }
 
 /**
@@ -119,6 +123,27 @@ export function RoundPanel({
           {deadline.label} {formatLocal(round[deadline.field])}
           <span className="opacity-60"> · set 20:00 {round.timeZone.replace(/_/gu, ' ')}</span>
         </p>
+      )}
+
+      {round.phase === 'submitting' && (
+        <>
+          <p className="text-sm opacity-70">
+            {round.submissionCount} of {round.activeMembers} films in
+            {round.hasMySubmission ? ', yours among them.' : ', and yours is not one of them.'}
+          </p>
+          <Link
+            href={`/rounds/${round.id}`}
+            className="border-ink/20 flex min-h-12 items-center justify-center rounded-lg border px-4 text-base font-medium"
+          >
+            {round.hasMySubmission ? 'Change your film' : 'Pick your film'}
+          </Link>
+        </>
+      )}
+
+      {round.phase !== 'submitting' && round.phase !== 'scheduled' && (
+        <Link href={`/rounds/${round.id}`} className="text-sm underline underline-offset-4">
+          Open the round
+        </Link>
       )}
 
       {round.extensionIndex > 0 && round.phase === 'submitting' && (

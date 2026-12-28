@@ -13,6 +13,12 @@ export class ApiError extends Error {
     readonly status: number,
     /** The stable `error` code from the body, for callers that must branch on it. */
     readonly reason: string | null,
+    /**
+     * The rest of the refusal body, for the rare refusal that carries something to act
+     * on. The overlap warning is the case: it is a question, and the click-through has
+     * to be able to say what it is warning about.
+     */
+    readonly details: Record<string, unknown> = {},
   ) {
     super(message)
     this.name = 'ApiError'
@@ -30,8 +36,13 @@ export async function send<T>(url: string, method: string, body?: unknown): Prom
   const payload: unknown = await response.json().catch(() => null)
 
   if (!response.ok) {
-    const { message, error } = (payload ?? {}) as { message?: string; error?: string }
-    throw new ApiError(message ?? messageForStatus(response.status), response.status, error ?? null)
+    const body = (payload ?? {}) as Record<string, unknown> & { message?: string; error?: string }
+    throw new ApiError(
+      body.message ?? messageForStatus(response.status),
+      response.status,
+      body.error ?? null,
+      body,
+    )
   }
 
   return payload as T

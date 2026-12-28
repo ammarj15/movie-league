@@ -200,6 +200,55 @@ export type ResolvedRound =
   | { readonly ok: false; readonly response: Response }
 
 /**
+ * One round, derived, for a caller who is a member of its league. Null for everyone
+ * else -- including when the round does not exist, which is the same answer.
+ *
+ * Separate from `resolveRound` below so the round PAGE and `GET /api/rounds/:id` read
+ * through the same function rather than each deriving a phase for itself. DECISIONS.md
+ * § "Pages read through the query layer" is why the page does not simply call the API;
+ * this is what stops the two drifting apart anyway.
+ */
+export async function readRoundForMember(
+  roundId: string,
+  userId: string,
+  instant: Date,
+): Promise<Omit<RoundContext, 'userId'> | null> {
+  if (!isUuid(roundId)) return null
+
+  const db: Db = getDb()
+  const found = await getRoundWithLeague(db, roundId)
+  if (!found) return null
+
+  const league = await getLeagueForMember(db, found.leagueId, userId)
+  if (!league) return null
+
+  const submittedAt = await getSubmissionTimes(db, found.round.id)
+  const activeMembers = await countActiveMembers(db, found.leagueId)
+  const state = {
+    status: found.round.status,
+    prompt: found.round.prompt,
+    timeZone: league.timeZone,
+    times: found.round,
+    submittedAt,
+    activeMembers,
+  }
+
+  return {
+    league,
+    actorIsCommissioner: league.myRole === 'commissioner',
+    round: found.round,
+    phase: roundPhase(state, instant),
+    schedule: effectiveDeadlines(state, instant),
+    viewer: {
+      submissionCount: submittedAt.length,
+      activeMembers,
+      mySubmission: await getMySubmission(db, found.round.id, userId),
+    },
+    now: instant,
+  }
+}
+
+/**
  * The same, from a round id rather than a league id.
  *
  * The league is reached *through* the round, so a non-member asking about a round gets
@@ -215,41 +264,9 @@ export async function resolveRound(roundId: string): Promise<ResolvedRound> {
   const instant = now()
   const userId = await getSessionUserId()
   if (!userId) return { ok: false, response: unauthorized() }
-  if (!isUuid(roundId)) return { ok: false, response: notFound() }
 
-  const db: Db = getDb()
-  const found = await getRoundWithLeague(db, roundId)
-  if (!found) return { ok: false, response: notFound() }
+  const context = await readRoundForMember(roundId, userId, instant)
+  if (!context) return { ok: false, response: notFound() }
 
-  const league = await getLeagueForMember(db, found.leagueId, userId)
-  if (!league) return { ok: false, response: notFound() }
-
-  const submittedAt = await getSubmissionTimes(db, found.round.id)
-  const activeMembers = await countActiveMembers(db, found.leagueId)
-  const state = {
-    status: found.round.status,
-    prompt: found.round.prompt,
-    timeZone: league.timeZone,
-    times: found.round,
-    submittedAt,
-    activeMembers,
-  }
-
-  return {
-    ok: true,
-    context: {
-      userId,
-      league,
-      actorIsCommissioner: league.myRole === 'commissioner',
-      round: found.round,
-      phase: roundPhase(state, instant),
-      schedule: effectiveDeadlines(state, instant),
-      viewer: {
-        submissionCount: submittedAt.length,
-        activeMembers,
-        mySubmission: await getMySubmission(db, found.round.id, userId),
-      },
-      now: instant,
-    },
-  }
+  return { ok: true, context: { ...context, userId } }
 }

@@ -86,6 +86,18 @@ const underscoreMeansDeliberate = {
   },
 }
 
+/**
+ * `scripts/` runs under Node directly, not through a bundler or Next, so `process`,
+ * `console` and the WHATWG globals are real and available. Everything else lints as a
+ * browser-or-anywhere file by default, which is why they have to be named.
+ */
+const nodeScripts = {
+  files: ['scripts/**/*.mjs'],
+  languageOptions: {
+    globals: { process: 'readonly', console: 'readonly', URL: 'readonly' },
+  },
+}
+
 export default tseslint.config(
   {
     ignores: [
@@ -100,6 +112,7 @@ export default tseslint.config(
   ...tseslint.configs.recommended,
   webApp,
   coreIsPure,
+  nodeScripts,
   underscoreMeansDeliberate,
   prettier,
 )

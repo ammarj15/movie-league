@@ -30,3 +30,10 @@ jobs:
 
       # typecheck -> lint -> test, failing on the first error.
       - run: pnpm verify
+
+      # A real production build, grepped for every secret. Separate from `pnpm verify`
+      # because the suite does not build, and a test that skipped itself when `.next`
+      # was absent would be green here for the one reason that matters. No real
+      # credentials: the script builds with placeholders and searches for those.
+      - name: no secret in the client bundle
+        run: pnpm check:bundle

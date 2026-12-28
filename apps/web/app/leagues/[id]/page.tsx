@@ -1,6 +1,11 @@
 import Link from 'next/link'
 import { notFound, redirect } from 'next/navigation'
-import { getLeagueForMember, isSeasonInProgress, resolveCurrentRound } from '@movie-league/db'
+import {
+  getLeagueForMember,
+  getMySubmission,
+  isSeasonInProgress,
+  resolveCurrentRound,
+} from '@movie-league/db'
 import { membersNeededToStartSeason, rosterIsOpen } from '@movie-league/core'
 import { getSessionUserId } from '@/lib/auth'
 import { getDb } from '@/lib/db'
@@ -28,7 +33,9 @@ export default async function LeaguePage({ params }: { params: Promise<{ id: str
   // The same call the API makes, so the page and `GET /api/leagues/:id` cannot
   // disagree about what round the league is on -- and so a page load is one of the
   // two things that materialises a replacement for an expired round.
-  const current = await resolveCurrentRound(getDb(), league.id, now())
+  const instant = now()
+  const current = await resolveCurrentRound(getDb(), league.id, instant)
+  const mySubmission = current ? await getMySubmission(getDb(), current.round.id, userId) : null
 
   // The roster locks when round 1 OPENS, not when a season is created -- a season
   // scheduled but not yet open still lets the commissioner change who is in it.
@@ -38,7 +45,7 @@ export default async function LeaguePage({ params }: { params: Promise<{ id: str
   // Remove buttons through a running season: the API refused them, so it was a button
   // that could not work -- the same class of lie as M1's "you are the member", and
   // reachable for the first time now that a season can actually start.
-  const rosterLocked = !rosterIsOpen(await isSeasonInProgress(getDb(), league.id, now()))
+  const rosterLocked = !rosterIsOpen(await isSeasonInProgress(getDb(), league.id, instant))
 
   // Narrowed to what the client components actually render. The roster already holds
   // nothing sensitive, but passing the row wholesale is the habit that later ships a
@@ -86,6 +93,11 @@ export default async function LeaguePage({ params }: { params: Promise<{ id: str
             votingClosesAt: current.schedule.votingCloses.toISOString(),
             expiresAt: current.schedule.backstop.toISOString(),
             extensionIndex: current.schedule.extensionIndex,
+            submissionCount: current.submissionCount,
+            activeMembers: current.activeMembers,
+            // Whether, not which: the league page lists every member beside this, and
+            // a film title here next to a roster is one step from an attribution.
+            hasMySubmission: mySubmission !== null,
           }}
           seasonId={current.season.id}
           plannedRounds={current.season.plannedRounds}

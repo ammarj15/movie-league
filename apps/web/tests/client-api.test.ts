@@ -65,6 +65,31 @@ describe('send', () => {
     expect(caught.reason).toBeNull()
   })
 
+  it('keeps whatever else a refusal carried, for the refusals that are questions', async () => {
+    // The overlap warning is the one. It is a click-through, so the dialog has to be
+    // able to say what it is warning about -- a reason code alone cannot.
+    respond(409, {
+      error: 'overlap_warning',
+      message: 'another film in this round is also by Michael Mann',
+      overlaps: [{ kind: 'director', value: 'Michael Mann' }],
+    })
+
+    const caught = (await post('/api/x', {}).catch((e: unknown) => e)) as ApiError
+
+    expect(caught.reason).toBe('overlap_warning')
+    expect(caught.details.overlaps).toEqual([{ kind: 'director', value: 'Michael Mann' }])
+  })
+
+  it('leaves details empty when a refusal carried nothing', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => Promise.resolve(new Response('<html>502</html>', { status: 502 }))),
+    )
+
+    const caught = (await post('/api/x', {}).catch((e: unknown) => e)) as ApiError
+    expect(caught.details).toEqual({})
+  })
+
   it('sends no body, and no content-type, when there is nothing to send', async () => {
     respond(200, { deleted: true })
 
