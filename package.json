@@ -11,6 +11,8 @@
     "typecheck": "pnpm -r run typecheck",
     "lint": "eslint .",
     "test": "vitest run",
+    "e2e": "pnpm --filter @movie-league/web run e2e",
+    "e2e:install": "pnpm --filter @movie-league/web run e2e:install",
     "check:bundle": "node scripts/check-client-bundle.mjs",
     "db:generate": "pnpm --filter @movie-league/db run db:generate",
     "db:migrate": "pnpm --filter @movie-league/db run db:migrate",

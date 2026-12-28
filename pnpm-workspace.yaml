@@ -11,3 +11,11 @@ packages:
 # ERR_PNPM_IGNORED_BUILDS naming the very package you thought you had approved.
 allowBuilds:
   esbuild: true
+  # The end-to-end suite runs a real PostgreSQL -- see apps/web/e2e/fixtures/database.ts
+  # for why it is not PGlite. The platform package unpacks the server binaries in a
+  # postinstall, and an unapproved build script fails the install outright rather than
+  # prompting, so CI could not install at all without these.
+  '@embedded-postgres/darwin-arm64': true
+  '@embedded-postgres/darwin-x64': true
+  '@embedded-postgres/linux-x64': true
+  '@embedded-postgres/linux-arm64': true

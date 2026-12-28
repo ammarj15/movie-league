@@ -38,8 +38,20 @@ Steps 5–8 are needed before anyone else can use the app.
     `rm -rf ~/.cache/node/corepack/v1/pnpm` and run the activate again.
 - **git**: `git --version`
 - **`gh` CLI**: `brew install gh && gh auth login`
+- **A browser for the end-to-end suite**, once: `pnpm e2e:install`. Downloads Chromium
+  (~100 MB) into a cache outside the repo.
 
 Nothing to configure, nothing secret.
+
+**Nothing else is needed to run the tests — in particular, no Docker and no PostgreSQL.**
+`pnpm test` runs the unit and API suites on PGlite, in process. `pnpm e2e` builds the app
+and plays whole seasons against a real PostgreSQL 17 that `embedded-postgres` starts out of
+`node_modules` and deletes afterwards, with fixtures standing in for Supabase auth, TMDB and
+Resend. It needs no account, no key and no network.
+
+If `pnpm e2e` refuses to start saying a port is in use, something is still holding 3300–3304
+— usually a suite killed partway through. Stop it, or run with `E2E_PORT_BASE` set to a free
+block of five.
 
 ---
 
@@ -326,3 +338,9 @@ them.
 
 Run `git check-ignore -v apps/web/.env.local` and confirm it reports a match before your
 first commit.
+
+**The end-to-end suite needs none of them.** It supplies its own values for all ten and
+Next prefers an already-set variable over `.env.local`, so `pnpm e2e` neither reads your
+real credentials nor touches your Supabase project. Two further variables exist only for it
+and are never set in a deployment: `TMDB_API_BASE` and `RESEND_API_BASE` default to the real
+hosts, and `E2E_CLOCK_FILE` tells the server to read the time from a file.

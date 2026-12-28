@@ -13,9 +13,7 @@
  */
 
 import type { EmailMessage, Notifier, SendOutcome } from '@movie-league/core'
-import { emailFrom, resendApiKey } from '@/lib/env'
-
-const endpoint = 'https://api.resend.com/emails'
+import { emailFrom, resendApiBase, resendApiKey } from '@/lib/env'
 
 /**
  * How long we will wait for Resend before giving up on one message.
@@ -48,7 +46,7 @@ const timeoutMs = 5_000
 async function sendWithResend(message: EmailMessage): Promise<SendOutcome> {
   let response: Response
   try {
-    response = await fetch(endpoint, {
+    response = await fetch(`${resendApiBase()}/emails`, {
       method: 'POST',
       headers: {
         authorization: `Bearer ${resendApiKey()}`,

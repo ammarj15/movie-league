@@ -1277,6 +1277,68 @@ thing that would ever need replacing.
 eight: the tick sends in a loop for a cron job, not for a member watching a page.
 
 
+### End-to-end tests redirect the app's three outbound services, rather than putting it in a test mode
+**Decision:** M10's Playwright suite drives a real `next build`. It gets at it by pointing
+`NEXT_PUBLIC_SUPABASE_URL`, `TMDB_API_BASE` and `RESEND_API_BASE` at fixture servers on
+127.0.0.1 — a fake GoTrue, a fixed catalogue of invented films, and a Resend that records
+instead of delivering. The two new variables default to the real hosts; the Supabase one was
+already a variable.
+**Alternative:** an env-gated test mode inside the app — a flag that makes
+`getSessionUserId` accept a header, or `searchFilms` return a canned list.
+**Why not:** it puts a second answer inside the one function every visibility rule in
+SPEC.md stands on. However carefully gated, the gate is then a thing to get right forever,
+and the code it guards is a working authentication bypass sitting in the repository. The
+redirection costs nothing by comparison and buys *more* coverage, not less: the real
+`@supabase/ssr` client does the real two-attempt `verifyOtp`, the real cookie chunking and
+the real `getUser()`; the real TMDB proxy builds the URL, sets the bearer header and parses
+the payload; the real Resend adapter makes its real 4xx/5xx distinction. A stub would have
+tested none of that.
+**The fixtures are not rubber stamps.** The fake GoTrue refuses an `email` token for an
+address it has never seen and a `signup` token for one it has, exactly as GoTrue does — which
+is the whole reason `/api/auth/verify` tries both, and a fixture that accepted either would
+let that route hardcode the wrong one forever. The fake TMDB answers 401 without the bearer.
+**Cost:** two more environment variables, and three fixtures to keep honest as the APIs they
+stand in for change. The honesty is the maintenance burden, and it is the real one.
+
+### The one thing with no production counterpart is the clock, and it is a file
+**Decision:** when `E2E_CLOCK_FILE` is set, `lib/clock.ts` reads the instant from that file
+on every call. Unset — which is every deployment — it is the system clock as before.
+**Why a file and not a control endpoint:** Next does not promise that a Route Handler and a
+Server Component share a module instance, so a variable a `POST /api/test/clock` had written
+could be invisible to the page that read it, in a way no test would reliably reproduce. A
+path on disk is the same path from every bundle. It also crosses processes, which matters:
+Playwright runs each spec in a worker of its own, and the stack was started somewhere else.
+**Why it is safe:** the worst an attacker with environment access can do with it is tell the
+server what time it is, and an attacker with environment access has the database URL.
+**Read on every call, deliberately** — the point of it is that the instant changes between
+requests, so caching it would freeze the season at round 1.
+
+### The end-to-end database is a real PostgreSQL, not PGlite
+**Decision:** `embedded-postgres` runs the official PostgreSQL 17 binaries out of
+`node_modules`, initialised and thrown away per run. No Docker, no daemon, no CI service
+container, no secrets.
+**Alternative, and what was built first:** PGlite over `@electric-sql/pglite-socket`.
+`packages/db`'s own tests run on PGlite and should keep doing so — they call the query layer
+in-process, so no wire protocol is involved. The end-to-end suite cannot: what it drives is a
+server of its own, and what that server has is a `DATABASE_URL`.
+**Why it had to change:** see § Things we got wrong, "Built the end-to-end database on a
+Postgres-wire emulator". In one sentence: the bridge answered a pipelined `Sync` with nothing
+where Postgres answers `ReadyForQuery`, and its own README says not every use case is
+guaranteed to work.
+**Cost:** a platform-specific dependency with a postinstall, which `pnpm-workspace.yaml` has
+to approve, and ~30 MB of binaries. Worth it: the thing being tested is behaviour against
+Postgres, and now it is Postgres.
+
+### `pnpm verify` stays fast; the end-to-end suite is its own command and its own CI job
+**Decision:** `pnpm e2e` runs Playwright; a second GitHub Actions job runs it beside
+`verify` rather than after. Both are required to merge.
+**Why not folded in:** `verify` is the pre-commit gate and takes seconds. The end-to-end
+suite needs browser binaries and a production build, and a unit test failing should not have
+to wait for Chromium to find that out.
+**Cost:** two gates to remember instead of one, and `pnpm verify` passing no longer means
+everything passes. CI is where that is enforced, which is where it was already enforced.
+
+
 ## Things we got wrong
 
 ### Keyed three notifications on "the latest season" and "the current round", and lost two of them
@@ -1678,3 +1740,44 @@ the fixture past the March DST change, where 25 local days is an hour short of 2
 **The rule:** a fixture that relies on an early close is a fixture that silently stops
 advancing the moment it models somebody disengaging — which is most of the interesting cases.
 Drive the deadline; let the early close be its own test.
+
+### Built the end-to-end database on a Postgres-wire emulator, and spent a day blaming the app
+**What happened:** M10's first database fixture served PGlite over `@electric-sql/pglite-socket`,
+so the built server could reach the same in-WASM Postgres the database tests use. Short API
+requests worked. Anything that made more than a couple of queries — every page — failed with
+`write CONNECTION_DESTROYED`, and the page rendered "a server error occurred". The fault was
+in the bridge: `postgres-js` runs with `prepare: false` and pipelines
+Parse/Bind/Describe/Execute/Sync into a single write, and the bridge framed that buffer into
+separate messages and answered the trailing `Sync` with **nothing**, where Postgres always
+answers `ReadyForQuery`. The driver waited for a message that was never coming, then sent
+`Terminate`.
+**Why it took so long:** every symptom pointed at the application. A 500 on `/leagues` and a
+200 on `/api/auth/verify` is exactly what a bug in a page would look like. Two wrong turns
+followed from that: the socket server's connection cap was raised from its default of one,
+which replaced a clean refusal with two connections clobbering each other's *unnamed*
+prepared statement (`26000`, intermittently, only under concurrency); and the failure was
+read as a pipelining problem, which a standalone reproduction disproved in two minutes.
+**What actually found it:** the server's own debug log, which showed a 5-byte message
+answered with 0 bytes immediately before the socket closed. Reading the wire is what ended
+it; reading stack traces had not.
+**One real bug fell out of it:** `lib/db.ts` held its pool in a module-level `let`, which is
+one connection per *bundle* — Next splits server code into several — rather than one per
+process. `max: 1` was quietly `max: 1 × however many chunks`. It is on `globalThis` now. On
+Supabase that is invisible until the pooler's connection limit is reached.
+**The rule:** when a test harness emulates a protocol, a failure in the system under test is
+not evidence about the system under test. Reproduce against the emulator alone before
+believing anything it tells you — and prefer the real server when there is a way to run one
+without a daemon, which there was.
+
+### Wrote a Playwright helper that asked whether a step had rendered
+**What happened:** the sign-in helper submits the code, then has to tell a first sign-in
+(which asks for a display name) from a returning one (which goes straight on). It asked
+`await nameField.isVisible()`. That resolves against the DOM as it is *now*, and the verify
+request was still in flight, so the answer was "no" every single time — including for brand
+new addresses. Every sign-in then waited two minutes for a navigation that was never coming,
+and five specs failed with a timeout pointing at a line that was not the problem.
+**Fixed by:** racing the two outcomes — the name field becoming visible, or the URL leaving
+`/sign-in` — and acting on whichever lands.
+**The rule:** in Playwright, `isVisible()` and `isEnabled()` are the only methods that do not
+wait, which makes them exactly the wrong tool for "which of these two things happened". Wait
+for a specific outcome, or race the outcomes; never ask.

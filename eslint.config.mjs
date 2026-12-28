@@ -105,6 +105,10 @@ export default tseslint.config(
       '**/.next/**',
       '**/dist/**',
       '**/coverage/**',
+      // Per-run output from the end-to-end suite: traces, screenshots, and the JSON
+      // the running stack writes down for its workers.
+      'apps/web/e2e/.stack/**',
+      'apps/web/e2e/.results/**',
       '**/next-env.d.ts',
     ],
   },

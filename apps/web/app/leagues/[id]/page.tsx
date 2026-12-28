@@ -143,7 +143,15 @@ export default async function LeaguePage({ params }: { params: Promise<{ id: str
           inviteCode={league.inviteCode}
           canRotate={isCommissioner}
         />
-        {!current && (
+        {/*
+          Not for the commissioner, who is already being told. `SeasonSetup` renders
+          below for them and carries the same sentence word for word, so both appeared
+          on one screen -- twice within a phone's height, which is where M10's
+          end-to-end suite walked into it and refused to pick between two identical
+          matches. A member sees no setup form, so for them this is the only place the
+          count appears at all.
+        */}
+        {!current && !isCommissioner && (
           <p className="text-sm opacity-70">
             {needed > 0
               ? `${needed} more ${needed === 1 ? 'member' : 'members'} before a season can start.`

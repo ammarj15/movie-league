@@ -16,9 +16,7 @@
 
 import { castCachedPerFilm } from '@movie-league/core'
 import type { FilmInput } from '@movie-league/db'
-import { tmdbReadAccessToken } from '@/lib/env'
-
-const apiBase = 'https://api.themoviedb.org/3'
+import { tmdbApiBase, tmdbReadAccessToken } from '@/lib/env'
 
 /**
  * How long we will wait for TMDB before calling it down.
@@ -117,7 +115,7 @@ interface TmdbProvidersPayload {
  * "no such film".
  */
 async function get<T>(path: string, query: Record<string, string>): Promise<T | null> {
-  const url = new URL(`${apiBase}${path}`)
+  const url = new URL(`${tmdbApiBase()}${path}`)
   for (const [key, value] of Object.entries(query)) url.searchParams.set(key, value)
 
   let response: Response
