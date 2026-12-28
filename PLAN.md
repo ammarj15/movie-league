@@ -422,13 +422,18 @@ the typed shape. Screenshots of the lineup and a film card, mobile and desktop.
 **Status: DONE.** Verified against the live Supabase project, driving the real UI with a real
 TMDB key.
 
-- `pnpm verify` green at 753 tests, up from 693 at the end of M5.
+- `pnpm verify` green at 756 tests, up from 693 at the end of M5.
 - `next build` clean, with `/api/rounds/[id]/watches/[sid]` and
   `/api/rounds/[id]/films/[tmdbId]/providers` registered. `pnpm check:bundle` reports
   "checked 17 client files for 8 secrets: none present".
 - Migration 0005 applied to the live project. `watches` arrived with RLS on, zero policies,
   and `anon`/`authenticated` holding no grant of any kind — M1's revoked **default
   privileges** holding for the third milestone running.
+- **The backfill is tested rather than asserted.** 0005 adds `films.top_cast` and a CHECK
+  comparing it to `lead_actor`, so without the `UPDATE` between them the constraint rejects
+  every film the cache already held. The live project's `films` table happened to be empty,
+  which is luck; `migrations.test.ts` applies 0000–0004, seeds two films, then applies 0005,
+  and two of its three cases fail when the `UPDATE` line is removed.
 - **The security property, proven on live data.** With three real films in a `watching`
   round, `GET /api/rounds/:id` was fetched from the signed-in browser and the raw body
   searched for every member's uuid and every display name: none present, 3,553 bytes. A
