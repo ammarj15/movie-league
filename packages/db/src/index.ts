@@ -104,6 +104,7 @@ export {
 export {
   getRunningSeason,
   getSeasonLeagueId,
+  listSeasons,
   isSeasonInProgress,
   SeasonError,
   startSeason,
@@ -124,7 +125,13 @@ export {
   type CurrentRound,
   type ExtendableDeadline,
 } from './queries/rounds'
-export { ensureProfile, getProfile, setDisplayName, type EnsuredProfile } from './queries/profiles'
+export {
+  ensureProfile,
+  getProfile,
+  listDisplayNames,
+  setDisplayName,
+  type EnsuredProfile,
+} from './queries/profiles'
 export {
   isConstraintViolation,
   inviteCodeUniqueConstraint,
