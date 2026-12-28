@@ -56,9 +56,17 @@ export const forbidden = (message: string): Response => json({ error: 'forbidden
  * The request was well-formed and permitted; the league is in a state that refuses it.
  * `error` carries the reason as a stable string so a client can choose its own wording
  * rather than parsing ours.
+ *
+ * `extra` is for a refusal the caller has to act on rather than merely report -- the
+ * overlap warning is the case, because the click-through has to say what it is warning
+ * about. Anything put here is sent to the browser, so it is held to the same visibility
+ * rules as a success body.
  */
-export const conflict = (reason: string, message: string): Response =>
-  json({ error: reason, message }, 409)
+export const conflict = (
+  reason: string,
+  message: string,
+  extra: Record<string, unknown> = {},
+): Response => json({ error: reason, message, ...extra }, 409)
 
 /** A field that must be a well-formed uuid, or null. */
 export const uuidField = (body: Record<string, unknown>, field: string): string | null => {

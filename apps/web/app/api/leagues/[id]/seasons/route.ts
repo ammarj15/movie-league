@@ -83,6 +83,6 @@ export async function POST(request: Request, context: Context): Promise<Response
 
   return created({
     season: serialiseSeason(season),
-    round: serialiseCurrentRound(after.context.current),
+    round: serialiseCurrentRound(after.context.current, after.context.mySubmission),
   })
 }

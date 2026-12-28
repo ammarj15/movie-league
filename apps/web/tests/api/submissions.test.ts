@@ -24,10 +24,7 @@ import {
 } from '@movie-league/db'
 
 import { GET as searchRoute } from '@/app/api/rounds/[id]/search/route'
-import {
-  DELETE as withdrawRoute,
-  PUT as submitRoute,
-} from '@/app/api/rounds/[id]/submission/route'
+import { DELETE as withdrawRoute, PUT as submitRoute } from '@/app/api/rounds/[id]/submission/route'
 import { GET as roundRoute } from '@/app/api/rounds/[id]/route'
 
 let harness: TestDb
@@ -75,19 +72,29 @@ const movie = (overrides: Partial<TmdbMovie> & { id: number; title: string }): T
 })
 
 const heat = movie({ id: 949, title: 'Heat' })
-const collateral = movie({ id: 1598, title: 'Collateral', credits: { cast: [{ name: 'Tom Cruise' }], crew: [{ job: 'Director', name: 'Michael Mann' }] } })
+const collateral = movie({
+  id: 1598,
+  title: 'Collateral',
+  credits: { cast: [{ name: 'Tom Cruise' }], crew: [{ job: 'Director', name: 'Michael Mann' }] },
+})
 const godfather = movie({
   id: 238,
   title: 'The Godfather',
   release_date: '1972-03-14',
-  credits: { cast: [{ name: 'Marlon Brando' }], crew: [{ job: 'Director', name: 'Francis Ford Coppola' }] },
+  credits: {
+    cast: [{ name: 'Marlon Brando' }],
+    crew: [{ job: 'Director', name: 'Francis Ford Coppola' }],
+  },
   belongs_to_collection: { id: 230, name: 'The Godfather Collection' },
 })
 const ronin = movie({
   id: 7968,
   title: 'Ronin',
   release_date: '1998-09-25',
-  credits: { cast: [{ name: 'Robert De Niro' }], crew: [{ job: 'Director', name: 'John Frankenheimer' }] },
+  credits: {
+    cast: [{ name: 'Robert De Niro' }],
+    crew: [{ job: 'Director', name: 'John Frankenheimer' }],
+  },
 })
 
 const catalogue = new Map<number, TmdbMovie>(
@@ -181,7 +188,8 @@ const submit = async (body: Record<string, unknown>, round = roundId) =>
 const withdraw = async (round = roundId) =>
   read(await withdrawRoute(getRequest(), params({ id: round })))
 
-const roundView = async (round = roundId) => read(await roundRoute(getRequest(), params({ id: round })))
+const roundView = async (round = roundId) =>
+  read(await roundRoute(getRequest(), params({ id: round })))
 
 /** Put a film in the round under somebody else's name, without going through TMDB. */
 const otherMemberPicks = async (userId: string, film: TmdbMovie, at: Date) => {
@@ -220,7 +228,10 @@ const everyoneElsePicks = async () => {
  * they only apply to a round that is taking films.
  */
 const secondRound = async (): Promise<string> => {
-  const two = await appendRound(harness.db, seasonId, { prompt: 'best film set in one room', now: start })
+  const two = await appendRound(harness.db, seasonId, {
+    prompt: 'best film set in one room',
+    now: start,
+  })
   atTime(new Date(two.opensAt.getTime() + 3_600_000))
   return two.id
 }
@@ -333,7 +344,10 @@ describe('PUT /api/rounds/:id/submission', () => {
 
     expect(status).toBe(200)
     expect(body).toMatchObject({
-      submission: { tmdbId: 949, film: { title: 'Heat', director: 'Michael Mann', leadActor: 'Al Pacino' } },
+      submission: {
+        tmdbId: 949,
+        film: { title: 'Heat', director: 'Michael Mann', leadActor: 'Al Pacino' },
+      },
       overlaps: [],
     })
   })

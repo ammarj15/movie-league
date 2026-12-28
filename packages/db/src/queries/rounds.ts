@@ -60,6 +60,14 @@ export interface CurrentRound {
   /** The league's zone, which is what every deadline above was generated in. */
   readonly timeZone: string
   /**
+   * How many films are in, and how many members the round is waiting for.
+   *
+   * Neither is sensitive -- a count names nobody -- and both are already read to derive
+   * the phase, so a caller showing "2 of 3 films in" costs nothing extra.
+   */
+  readonly submissionCount: number
+  readonly activeMembers: number
+  /**
    * The prompt of the round this one replaces, when it has one and this round does not.
    *
    * SPEC.md § Edge cases offers it as a prefilled default rather than copying it: a
@@ -134,6 +142,8 @@ export async function resolveCurrentRound(
       phase,
       schedule: effectiveDeadlines(state, now),
       timeZone,
+      submissionCount: submittedAt.length,
+      activeMembers,
       suggestedPrompt: await replacedPrompt(db, round),
     }
   }
@@ -150,6 +160,8 @@ export async function resolveCurrentRound(
     phase: roundPhase(replacementState, now),
     schedule: effectiveDeadlines(replacementState, now),
     timeZone,
+    submissionCount: 0,
+    activeMembers,
     suggestedPrompt: round.prompt,
   }
 }

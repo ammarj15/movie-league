@@ -25,3 +25,11 @@ export const supabaseUrl = () => required('NEXT_PUBLIC_SUPABASE_URL')
  * anywhere in M1 and must never appear in a NEXT_PUBLIC_ variable.
  */
 export const supabasePublishableKey = () => required('NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY')
+
+/**
+ * TMDB's v4 read access token. Server-side only, and deliberately NOT prefixed
+ * `NEXT_PUBLIC_`: SPEC.md § Visibility rule 7 makes the proxy the point -- "the API key
+ * is server-side only; the browser never sees it". Read by `lib/tmdb.ts` and nothing
+ * else, so there is one place for a route to accidentally leak it from.
+ */
+export const tmdbReadAccessToken = () => required('TMDB_READ_ACCESS_TOKEN')

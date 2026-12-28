@@ -582,20 +582,29 @@ describe('a round of another league', () => {
 
 /** Guards against a round row leaking a shape nobody meant to publish. */
 describe('the serialised round', () => {
-  it('names only the fields M4 means to expose', async () => {
+  it('names only the fields this milestone means to expose', async () => {
+    // An allowlist, so adding a field is a deliberate act with a diff attached. M5
+    // added four, and the one to look at twice is `mySubmission` -- the CALLER's own
+    // pick, never anybody else's. `submissionCount` and `activeMembers` are counts,
+    // which name nobody. There is still no `userId` anywhere in this shape, and
+    // SPEC.md § Visibility rule 2 says there must not be until the round finalises.
     const round = await openRoundOne()
     asUser(grace)
 
     const { body } = await read(await roundRoute(getRequest(), params({ id: round.id })))
     expect(Object.keys((body as { round: RoundRow }).round).sort()).toEqual([
+      'activeMembers',
       'expiresAt',
       'extensionIndex',
       'id',
       'index',
+      'mySubmission',
       'opensAt',
       'phase',
       'prompt',
       'submissionClosesAt',
+      'submissionCount',
+      'submissionsClosedAt',
       'timeZone',
       'votingClosesAt',
       'votingOpensAt',
