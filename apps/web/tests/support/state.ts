@@ -7,7 +7,12 @@
  * order to get wrong.
  */
 
-import { mutableClock, type MutableClock } from '@movie-league/core'
+import {
+  mutableClock,
+  type EmailMessage,
+  type MutableClock,
+  type SendOutcome,
+} from '@movie-league/core'
 import type { Db } from '@movie-league/db'
 
 /**
@@ -17,16 +22,39 @@ import type { Db } from '@movie-league/db'
  */
 export const testClockStart = new Date('2027-01-04T14:00:00Z')
 
+/**
+ * The notifier seam: every message the tick tried to send, and what the provider said
+ * back.
+ *
+ * `outcome` is a function rather than a value so a test can refuse one address and
+ * accept the rest, which is the case the claim-and-release rule exists for. It
+ * defaults to `'sent'`, which is what every test that is not about failure wants.
+ */
+export const notifier: {
+  sent: EmailMessage[]
+  outcome: (message: EmailMessage) => SendOutcome
+} = {
+  sent: [],
+  outcome: () => 'sent',
+}
+
 export const state: {
   db: Db
   userId: string | null
   clock: MutableClock
   auth: { signInWithOtp: unknown; verifyOtp: unknown }
+  notifier: typeof notifier
 } = {
   db: null as unknown as Db,
   userId: null,
   clock: mutableClock(testClockStart),
   auth: { signInWithOtp: null, verifyOtp: null },
+  notifier,
+}
+
+/** Forget every message, and go back to accepting all of them. */
+export const resetNotifier = () => {
+  state.notifier = { sent: [], outcome: () => 'sent' }
 }
 
 export const asUser = (userId: string | null) => {

@@ -18,6 +18,17 @@ import { vi } from 'vitest'
  */
 process.env.TMDB_READ_ACCESS_TOKEN = 'test-tmdb-token'
 
+/**
+ * The tick's four non-seams, for the same reason as the TMDB token: they are values
+ * the code under test puts into something, not collaborators it calls. The cron secret
+ * is compared by the route, and the site URL ends up in every link an email carries --
+ * so both are recognisable enough that a test can assert on them.
+ */
+process.env.CRON_SECRET = 'test-cron-secret'
+process.env.NEXT_PUBLIC_SITE_URL = 'https://movie-league.test'
+process.env.RESEND_API_KEY = 'test-resend-key'
+process.env.EMAIL_FROM = 'Movie League <league@movie-league.test>'
+
 vi.mock('@/lib/db', async () => {
   const { state } = await import('./state')
   return { getDb: () => state.db }
@@ -31,6 +42,23 @@ vi.mock('@/lib/clock', async () => {
 vi.mock('@/lib/auth', async () => {
   const { state } = await import('./state')
   return { getSessionUserId: () => Promise.resolve(state.userId) }
+})
+
+/**
+ * The notifier is a seam exactly as the clock and the database are: the Resend adapter
+ * is a `fetch` to somebody else's server, and what these tests are about is which
+ * messages were handed to it and what happens when it says no.
+ */
+vi.mock('@/lib/notifier', async () => {
+  const { state } = await import('./state')
+  return {
+    getNotifier: () => ({
+      send: (message: { to: string; subject: string; text: string; html: string }) => {
+        state.notifier.sent.push(message)
+        return Promise.resolve(state.notifier.outcome(message))
+      },
+    }),
+  }
 })
 
 vi.mock('@/lib/supabase/server', async () => {

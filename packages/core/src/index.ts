@@ -23,6 +23,7 @@ export {
   deadlineWarningHours,
 } from './config'
 export { fixedClock, mutableClock, type Clock, type MutableClock } from './clock'
+export { type EmailMessage, type Notifier, type SendOutcome } from './notifier'
 export {
   addLocalDays,
   deadlineAfter,
