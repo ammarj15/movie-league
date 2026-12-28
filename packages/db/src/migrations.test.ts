@@ -1,5 +1,6 @@
 /**
- * Migration 0005 against a database that already holds data.
+ * The migrations that do something drizzle-kit did not write, against a database that
+ * already holds data.
  *
  * Every other test in this package starts from an empty database with every migration
  * already applied, which is the one case a backfill cannot fail in. 0005 adds
@@ -144,5 +145,92 @@ describe('migration 0005, on a database that already cached films', () => {
        FROM pg_constraint WHERE conname = 'watches_submission_in_round'`,
     )
     expect(rows).toEqual([{ conname: 'watches_submission_in_round', referenced: 'submissions' }])
+  })
+})
+
+describe('migration 0006, on a database that already holds a league', () => {
+  /**
+   * 0006 adds a table, so it has no backfill to get wrong. What it does carry by hand
+   * is the trigger SPEC.md § Data model asks for -- `voter_id <> submission.user_id`,
+   * which spans two tables and so cannot be a CHECK. drizzle-kit models tables and not
+   * triggers, so a regenerated 0006 would drop it silently and every query test in
+   * this package would still pass: `castBallot` never offers the database a self-vote,
+   * because `validateBallot` refuses one first.
+   *
+   * This is therefore the only test that can tell the trigger is really in the
+   * migration.
+   */
+  const seedLeague = async () => {
+    await client.exec(`
+      INSERT INTO profiles (id, display_name) VALUES
+        ('00000000-0000-4000-8000-000000000001', 'Ada'),
+        ('00000000-0000-4000-8000-000000000002', 'Grace');
+      INSERT INTO leagues (id, name, commissioner_id, time_zone, invite_code) VALUES
+        ('00000000-0000-4000-8000-00000000000a', 'Thursday Film Club',
+         '00000000-0000-4000-8000-000000000001', 'America/New_York', 'ABC234');
+      INSERT INTO seasons (id, league_id, number, planned_rounds, started_at) VALUES
+        ('00000000-0000-4000-8000-00000000000b',
+         '00000000-0000-4000-8000-00000000000a', 1, 6, '2027-01-04T15:00:00Z');
+      INSERT INTO rounds (id, season_id, index, prompt, opens_at, submission_closes_at,
+                          voting_opens_at, voting_closes_at, original_submission_deadline)
+      VALUES ('00000000-0000-4000-8000-00000000000c',
+              '00000000-0000-4000-8000-00000000000b', 1, 'best heist movie',
+              '2027-01-04T15:00:00Z', '2027-01-08T01:00:00Z',
+              '2027-01-25T15:00:00Z', '2027-01-29T15:00:00Z', '2027-01-08T01:00:00Z');
+      INSERT INTO films (tmdb_id, title) VALUES (949, 'Heat'), (7968, 'Ronin');
+      INSERT INTO submissions (id, round_id, user_id, tmdb_id) VALUES
+        ('00000000-0000-4000-8000-00000000000d',
+         '00000000-0000-4000-8000-00000000000c',
+         '00000000-0000-4000-8000-000000000001', 949),
+        ('00000000-0000-4000-8000-00000000000e',
+         '00000000-0000-4000-8000-00000000000c',
+         '00000000-0000-4000-8000-000000000002', 7968);
+    `)
+  }
+
+  const vote = (voter: string, submission: string, rank: number) =>
+    client.query(
+      `INSERT INTO votes (round_id, voter_id, submission_id, rank)
+       VALUES ('00000000-0000-4000-8000-00000000000c', '${voter}', '${submission}', ${rank})`,
+    )
+
+  const ada = '00000000-0000-4000-8000-000000000001'
+  const grace = '00000000-0000-4000-8000-000000000002'
+  const adasFilm = '00000000-0000-4000-8000-00000000000d'
+  const gracesFilm = '00000000-0000-4000-8000-00000000000e'
+
+  it('applies to a league that already has a round with films in it', async () => {
+    await applyUpTo(5)
+    await seedLeague()
+
+    await applyUpTo(6)
+
+    await vote(ada, gracesFilm, 1)
+    const { rows } = await client.query<{ count: number }>(
+      `SELECT count(*)::int AS count FROM votes`,
+    )
+    expect(rows[0]?.count).toBe(1)
+  })
+
+  it('rejects a voter ranking their own film, through the hand-added trigger', async () => {
+    await applyUpTo(5)
+    await seedLeague()
+    await applyUpTo(6)
+
+    expect(await rejectionMessage(vote(ada, adasFilm, 1))).toContain('votes_not_your_own_film')
+    expect(await rejectionMessage(vote(grace, gracesFilm, 1))).toContain('votes_not_your_own_film')
+  })
+
+  it('rejects a vote moved onto the voter own film by an update, not only an insert', async () => {
+    await applyUpTo(5)
+    await seedLeague()
+    await applyUpTo(6)
+    await vote(ada, gracesFilm, 1)
+
+    expect(
+      await rejectionMessage(
+        client.query(`UPDATE votes SET submission_id = '${adasFilm}' WHERE voter_id = '${ada}'`),
+      ),
+    ).toContain('votes_not_your_own_film')
   })
 })

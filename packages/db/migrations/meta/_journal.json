@@ -43,6 +43,13 @@
       "when": 1798431569789,
       "tag": "0005_watches_and_cast",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1798437380878,
+      "tag": "0006_votes",
+      "breakpoints": true
     }
   ]
 }

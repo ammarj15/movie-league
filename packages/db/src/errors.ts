@@ -30,3 +30,11 @@ export const leagueCapacityConstraint = 'league_members_capacity'
  */
 export const roundReplacedOnceConstraint = 'rounds_replaces_at_most_once'
 export const roundIndexPerSeasonConstraint = 'rounds_index_per_season'
+
+/**
+ * Raised by the trigger in migration 0006. SPEC.md § Data model asks for the rule "in
+ * core + trigger" -- `validateBallot` refuses it first and writes the sentence a member
+ * reads; this is what every other path hits. Like the capacity trigger, the name leads
+ * the exception message so it matches as a named constraint would.
+ */
+export const voteOwnFilmConstraint = 'votes_not_your_own_film'

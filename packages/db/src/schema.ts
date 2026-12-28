@@ -416,6 +416,63 @@ export const watches = pgTable(
   ],
 ).enableRLS()
 
+/**
+ * One line of one ballot: "this film, in this place".
+ *
+ * A row per ranked film rather than an array column, because the two uniques below are
+ * the rules -- one place per film and one film per place -- and an array cannot carry
+ * either. SPEC.md § Data model.
+ *
+ * **There is no `created_at`, and no update.** A ballot is final the moment it is
+ * submitted (SPEC.md § Vote step 4), so every row of one is written in a single
+ * transaction and never touched again. Nothing is measured from when a ballot arrived:
+ * the submission close needs its timestamps because the 21-day watching window is
+ * measured from the last film, while voting's early close only has to answer "has
+ * everyone voted", and finalisation records its own `finalised_at`.
+ *
+ * `round_id` is stored as well as `submission_id` for exactly the reason `watches` does:
+ * it is half of both uniqueness rules, it is what a round's ballots are counted by
+ * without a join, and `votes_submission_in_round` is a composite foreign key against
+ * `(id, round_id)` on submissions, so a vote naming one round and a film from another
+ * will not insert.
+ *
+ * "A voter may not rank their own film" is a trigger rather than a CHECK: the rule spans
+ * two tables and a CHECK cannot see one. SPEC.md calls for it "in core + trigger", and
+ * `validateBallot` is the half that produces the sentence a member reads.
+ */
+export const votes = pgTable(
+  'votes',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    roundId: uuid('round_id')
+      .notNull()
+      .references(() => rounds.id, { onDelete: 'cascade' }),
+    voterId: uuid('voter_id')
+      .notNull()
+      .references(() => profiles.id),
+    /** The film ranked. Its foreign key is the composite one below, as `watches` is. */
+    submissionId: uuid('submission_id').notNull(),
+    /** 1 is best. A ballot's ranks are exactly 1..k, which the API checks before this. */
+    rank: integer('rank').notNull(),
+  },
+  (table) => [
+    unique('votes_one_place_per_film').on(table.roundId, table.voterId, table.submissionId),
+    unique('votes_one_film_per_place').on(table.roundId, table.voterId, table.rank),
+    // The floor only. Contiguity is a property of the ballot as a whole and cannot be
+    // expressed row by row; `validateBallot` is where it is decided, and a gapped
+    // ballot is refused rather than renumbered.
+    check('votes_rank_is_a_place', sql`${table.rank} >= 1`),
+    foreignKey({
+      name: 'votes_submission_in_round',
+      columns: [table.submissionId, table.roundId],
+      foreignColumns: [submissions.id, submissions.roundId],
+    }).onDelete('cascade'),
+    // "Who has voted in this round", asked on every page load of a live round because
+    // the phase is derived from it, and "what did this voter rank" for one member.
+    index('votes_round_voter_idx').on(table.roundId, table.voterId),
+  ],
+).enableRLS()
+
 export const schema = {
   profiles,
   leagues,
@@ -425,6 +482,7 @@ export const schema = {
   films,
   submissions,
   watches,
+  votes,
   memberRole,
   memberStatus,
   seasonStatus,
@@ -439,6 +497,7 @@ export type RoundRow = typeof rounds.$inferSelect
 export type FilmRow = typeof films.$inferSelect
 export type SubmissionRow = typeof submissions.$inferSelect
 export type WatchRow = typeof watches.$inferSelect
+export type VoteRow = typeof votes.$inferSelect
 export type MemberRole = (typeof memberRole.enumValues)[number]
 export type MemberStatus = (typeof memberStatus.enumValues)[number]
 export type SeasonStatus = (typeof seasonStatus.enumValues)[number]

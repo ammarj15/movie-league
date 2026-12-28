@@ -11,6 +11,7 @@ export {
   schema,
   submissions,
   watches,
+  votes,
   seasons,
   seasonStatus,
   type LeagueMemberRow,
@@ -24,6 +25,7 @@ export {
   type SeasonRow,
   type SeasonStatus,
   type SubmissionRow,
+  type VoteRow,
   type WatchRow,
 } from './schema'
 export {
@@ -62,6 +64,14 @@ export {
   type PutWatchInput,
   type WatchWithWatcher,
 } from './queries/watches'
+export {
+  castBallot,
+  countBallotedVoters,
+  getMyBallot,
+  hasVoted,
+  VoteError,
+  type CastBallotInput,
+} from './queries/votes'
 export {
   commissionerLeave,
   countActiveMembers,
@@ -104,4 +114,5 @@ export {
   leagueCapacityConstraint,
   roundIndexPerSeasonConstraint,
   roundReplacedOnceConstraint,
+  voteOwnFilmConstraint,
 } from './errors'
