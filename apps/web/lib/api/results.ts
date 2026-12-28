@@ -22,7 +22,13 @@
  */
 
 import { roundBreakdown, submittersAreVisible, type Award, type RoundPhase } from '@movie-league/core'
-import { listRoundResults, listRoundSubmissions, readScoringInput, type Db } from '@movie-league/db'
+import {
+  listDisplayNames,
+  listRoundResults,
+  listRoundSubmissions,
+  readScoringInput,
+  type Db,
+} from '@movie-league/db'
 import { serialiseFilm } from '@/lib/api/films'
 
 /** What one voter gave one film, as a reader of results night sees it. */
@@ -70,17 +76,19 @@ export interface RoundResults {
  * a client can tell "not published yet" from "published and empty", which cannot
  * happen but would otherwise render as a round nobody scored in.
  *
- * `memberNames` comes from the league the caller was already resolved against, rather
- * than being looked up here. A member who never submitted has no row in any of this
- * round's tables but does have a `round_results` row of zeroes, and a results table
- * with a blank name in it would be the kind of lie this project keeps finding at
- * 375px.
+ * Names come from `listDisplayNames` over the ids that were actually scored, which is
+ * the same query `buildStandings` uses and deliberately not the league's **active**
+ * roster. Two reasons: a member who never submitted has no row in any of this round's
+ * tables but does have a `round_results` row of zeroes, and a member kicked between
+ * seasons is not on the active roster at all -- their rows are kept precisely so a
+ * finished round stays attributable. Reading the roster here named them "A former
+ * member" on this page while the archive named them properly, for the same person in
+ * the same league. Found by M8's pre-review.
  */
 export async function buildResults(
   db: Db,
   roundId: string,
   phase: RoundPhase,
-  memberNames: ReadonlyMap<string, string>,
 ): Promise<RoundResults | null> {
   if (!submittersAreVisible(phase)) return null
 
@@ -89,6 +97,10 @@ export async function buildResults(
 
   const scoring = await readScoringInput(db, roundId)
   const films = new Map((await listRoundSubmissions(db, roundId)).map((row) => [row.userId, row]))
+  const memberNames = await listDisplayNames(
+    db,
+    stored.map((row) => row.userId),
+  )
   const nameOf = (userId: string) => memberNames.get(userId) ?? 'A former member'
 
   // Derived from the same immutable rows the scores were computed from, and used only

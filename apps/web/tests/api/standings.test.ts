@@ -515,6 +515,113 @@ describe('ending a season early', () => {
     expect(payload.season.championIds).toEqual([])
   })
 
+  it('finalises an awaiting-finalisation round first, and counts it', async () => {
+    // SPEC.md § Edge cases: "Commissioner tries to end a season mid-round | ...
+    // allowed while `awaiting finalisation` (that round is finalised first and
+    // counts)." There was no test for this row, and M8's pre-review found it
+    // answering 409 for a request that had actually succeeded: resolving the league
+    // finalises the closed round, and when that is the season's LAST planned round the
+    // season ends inside that call -- leaving the route to find no running season and
+    // call that an error.
+    //
+    // So the first three rounds are played out normally and the fourth is set up but
+    // never read, which is the only arrangement that reaches the bug.
+    await makeLeague(4)
+    let at = start
+    for (let round = 0; round < 3; round++) {
+      at = await playRound(at, {
+        [ada]: [grace, alan],
+        [grace]: [ada, alan],
+        [alan]: [ada, grace],
+      })
+    }
+
+    const round = await currentRound()
+    await setPrompt(round.id, 'round 4')
+    const submitted = new Date(Math.max(at.getTime(), round.opensAt.getTime()) + 60_000)
+    const films: Record<string, string> = {}
+    for (const [index, userId] of [ada, grace, alan].entries()) {
+      const movie = film(700 + index, `Late ${index}`)
+      await cacheFilm(harness.db, movie, submitted)
+      const row = await putSubmission(harness.db, {
+        roundId: round.id,
+        userId,
+        tmdbId: movie.tmdbId,
+        now: submitted,
+      })
+      films[userId] = row.id
+    }
+    for (const [voter, ranked] of [
+      [ada, [grace, alan]],
+      [grace, [ada, alan]],
+      [alan, [ada, grace]],
+    ] as const) {
+      await castBallot(harness.db, {
+        roundId: round.id,
+        voterId: voter,
+        ranking: ranked.map((userId) => films[userId]!),
+      })
+    }
+    // Past the voting deadline, and nothing has read the round -- so it is still
+    // `active` in the database and derives as awaiting finalisation.
+    atTime(new Date(submitted.getTime() + 26 * day))
+
+    const { status, body } = await endSeason(ada)
+    const payload = body as { season: { status: string }; standings: StandingsView }
+
+    expect(status).toBe(200)
+    // Four rounds counted: the fourth was finalised rather than discarded.
+    expect(payload.standings.countingRounds).toBe(4)
+    expect(payload.season.status).toBe('complete')
+    expect(row(payload.standings, ada).roundScores).toEqual([4, 4, 4, 4])
+    expect((await listRounds(harness.db, seasonId)).map((r) => r.status)).toEqual([
+      'finalised',
+      'finalised',
+      'finalised',
+      'finalised',
+    ])
+  })
+
+  it('leaves a cancelled ghost when the round it finalises is not the last', async () => {
+    // The same path on a round that is NOT the season's last: finalising it opens the
+    // next round, and ending the season immediately cancels that. A ghost round with
+    // no prompt and no films, which costs nothing -- a cancelled round does not count
+    // toward season length and cannot be opened -- but it is a real row, and M9 must
+    // not mail the league that it opened. Asserted rather than left to be discovered.
+    await makeLeague(4)
+    const at = await playRound(start, {
+      [ada]: [grace, alan],
+      [grace]: [ada, alan],
+      [alan]: [ada, grace],
+    })
+
+    const round = await currentRound()
+    await setPrompt(round.id, 'round 2')
+    const submitted = new Date(Math.max(at.getTime(), round.opensAt.getTime()) + 60_000)
+    for (const [index, userId] of [ada, grace, alan].entries()) {
+      const movie = film(800 + index, `Ghost ${index}`)
+      await cacheFilm(harness.db, movie, submitted)
+      await putSubmission(harness.db, {
+        roundId: round.id,
+        userId,
+        tmdbId: movie.tmdbId,
+        now: submitted,
+      })
+    }
+    atTime(new Date(submitted.getTime() + 26 * day))
+
+    const { status, body } = await endSeason(ada)
+    const payload = body as { standings: StandingsView }
+
+    expect(status).toBe(200)
+    expect(payload.standings.countingRounds).toBe(2)
+    expect((await listRounds(harness.db, seasonId)).map((r) => r.status)).toEqual([
+      'finalised',
+      'finalised',
+      'cancelled',
+    ])
+  })
+
   it('refuses a member who is not the commissioner', async () => {
     await makeLeague(4)
     const { status, body } = await endSeason(grace)

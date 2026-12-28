@@ -1116,6 +1116,56 @@ being the thing a mobile client can be written against.
 **Cost:** one more route to hold to the 404-not-403 rule, which it is, through the same
 `resolveRoster` everything else uses.
 
+### A finished round is read with the roster that played it, not the one that is active
+**Chosen:** `readScoringInput` lists **every** `league_members` row, departed included, and
+`buildResults` takes its display names from `profiles` over the ids that were actually
+scored.
+**Alternatives:** the active roster, which is what finalisation itself uses.
+**Why:** finalisation and reading are different questions. *Who played this round* is the
+active roster at the moment it closed, and that is what `round_results` records. *Who is in
+this round* when somebody reads it back months later includes anybody since kicked --
+`roundBreakdown` refuses a submission from a member it was not given, so the active roster
+turns every results page of every round that person played into a 500 the moment they are
+kicked. Their `league_members` row is kept for exactly this reason; the read is what needed
+to use it.
+**Cost:** one more row in a list that is never longer than five.
+
+### Ending a season reads the season before and after resolving the league
+**Chosen:** `POST /api/seasons/:id/end` reads the season row, resolves the league, reads it
+again, and treats "it ended in between" as success.
+**Alternatives:** read it once, afterwards, and infer from the current round.
+**Why:** resolving the league finalises a round whose voting has closed, and if that was the
+season's last planned round the season ends *inside that call*. The route then finds no
+running season — and answering "this season is not running" to the request that just ended
+it is a 409 for a success. SPEC.md § Edge cases puts this row under **allowed**.
+**Cost:** one extra read of one row. The alternative was a lie.
+
+### `endSeasonEarly` re-derives every live round's phase under its own lock
+**Chosen:** the transaction locks each `active` round, rebuilds its state and asks
+`canEndSeasonEarly` again before cancelling anything.
+**Alternatives:** trust the route's check, which is what shipped first.
+**Why:** the route's check ran in a different transaction. A third film arriving in between
+walks a round from `submitting` to `watching`, and SPEC.md § Short rounds is absolute that a
+round which has reached `watching` can never be cancelled — but a blanket
+`UPDATE ... WHERE status = 'active'` cancels it anyway. This is the same check-then-write
+hazard the milestone's whole lock contract was written for, so it gets the same answer: take
+the row, then decide.
+**Cost:** one query per live round inside the transaction, on a set that is almost always one.
+
+### The leaderboard shows the newest season that *has* a table
+**Chosen:** `latestStandings` walks seasons newest-first and returns the first with a
+finalised round.
+**Alternatives:** the latest season full stop, which is what shipped first.
+**Why:** a new season has no table until its first round finalises, three weeks in. Keying on
+the latest season blanks the leaderboard for all of it, so starting season 2 *hides* season
+1's final standings — the exact outcome the earlier decision to read the latest season rather
+than the running one was written to prevent. It only fixed the between-seasons gap.
+**And the archive link moved out from under it.** It lived inside `Leaderboard`, so the one
+case with no table was also the one case with no way to reach the archive.
+**Cost:** up to one query per season on a league page, for leagues with several. Bounded and
+tiny; a single query returning the newest season with results would be the fix if it ever is
+not.
+
 ## Things we got wrong
 
 ### Treated an applied migration as editable

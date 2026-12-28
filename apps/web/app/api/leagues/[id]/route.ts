@@ -4,7 +4,7 @@ import { ok } from '@/lib/api/respond'
 import { resolveRoster } from '@/lib/api/roster'
 import { serialiseLeagueDetail } from '@/lib/api/leagues'
 import { resolveSeason, serialiseCurrentRound, serialiseSeason } from '@/lib/api/seasons'
-import { buildStandings } from '@/lib/api/standings'
+import { latestStandings } from '@/lib/api/standings'
 
 /**
  * SPEC.md § API outline specifies "league detail + current round + standings". M4
@@ -49,6 +49,9 @@ export async function GET(_request: Request, context: Context): Promise<Response
     league: serialiseLeagueDetail(resolved.context.league),
     season: latest ? serialiseSeason(latest) : null,
     currentRound: current ? serialiseCurrentRound(current, mySubmission) : null,
-    standings: latest ? await buildStandings(getDb(), latest) : null,
+    // The newest season that HAS a table, which is not always the newest season: the
+    // first round of a new one takes weeks to finalise, and blanking the leaderboard
+    // for all of it would hide the season that just finished.
+    standings: await latestStandings(getDb(), id),
   })
 }

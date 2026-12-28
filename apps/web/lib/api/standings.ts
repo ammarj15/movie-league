@@ -15,6 +15,7 @@ import { seasonStandings, type SeasonStandings } from '@movie-league/core'
 import {
   listDisplayNames,
   listFinalisedRounds,
+  listSeasons,
   toFinalisedRound,
   type Db,
   type SeasonRow,
@@ -98,4 +99,24 @@ export async function buildStandings(db: Db, season: SeasonRow): Promise<Standin
       displayName: names.get(row.userId) ?? 'A former member',
     })),
   }
+}
+
+/**
+ * The newest season this league has a table for, and that table.
+ *
+ * **Newest with a table**, not simply newest. A season's first round has not finalised
+ * for days or weeks, and keying on the latest season blanks the leaderboard for all of
+ * it -- so starting season 2 would hide season 1's final standings, which is the
+ * opposite of what a leaderboard is for and the opposite of what the decision to read
+ * the latest season was written to achieve. Found by M8's pre-review.
+ *
+ * Null for a league that has never finalised a round anywhere.
+ */
+export async function latestStandings(db: Db, leagueId: string): Promise<StandingsView | null> {
+  for (const season of await listSeasons(db, leagueId)) {
+    const standings = await buildStandings(db, season)
+    if (standings) return standings
+  }
+
+  return null
 }

@@ -50,6 +50,29 @@ export async function listActiveMemberIds(db: Db, leagueId: string): Promise<str
   return rows.map((row) => row.userId)
 }
 
+/**
+ * Everyone who has *ever* been in this league, departed members included.
+ *
+ * Not the same population as `listActiveMemberIds`, and the difference is the point.
+ * A departed member keeps their `league_members` row so past standings stay
+ * attributable -- and they keep their `submissions` and `round_results` rows too. Any
+ * read that re-examines a finished round has to know they were there: `scoreRound` and
+ * `roundBreakdown` both refuse a submission from somebody not in `members`, so a
+ * results page built from the *active* roster throws the moment anyone is kicked.
+ *
+ * Finalisation still writes a row per ACTIVE member -- that is who the round was played
+ * by. This is for reading one back afterwards.
+ */
+export async function listAllMemberIds(db: Db, leagueId: string): Promise<string[]> {
+  const rows = await db
+    .select({ userId: leagueMembers.userId })
+    .from(leagueMembers)
+    .where(eq(leagueMembers.leagueId, leagueId))
+    .orderBy(asc(leagueMembers.joinedAt), asc(leagueMembers.userId))
+
+  return rows.map((row) => row.userId)
+}
+
 export interface JoinTarget {
   readonly league: LeagueRow
   readonly activeMembers: number

@@ -1,8 +1,10 @@
 import Link from 'next/link'
 import { notFound, redirect } from 'next/navigation'
-import { getLeagueForMember, listSeasons } from '@movie-league/db'
+import { getLeagueForMember, listSeasons, resolveCurrentRound } from '@movie-league/db'
 import { getSessionUserId } from '@/lib/auth'
 import { getDb } from '@/lib/db'
+import { now } from '@/lib/clock'
+import { isUuid } from '@/lib/api/respond'
 import { buildStandings } from '@/lib/api/standings'
 import { Leaderboard } from '../leaderboard'
 
@@ -22,11 +24,21 @@ export default async function SeasonsPage({ params }: { params: Promise<{ id: st
   if (!userId) redirect('/sign-in')
 
   const { id } = await params
+  // Checked before the query, not after it fails: Postgres rejects a malformed uuid at
+  // parse time, and letting that become a 500 tells a caller their guess was at least
+  // well formed.
+  if (!isUuid(id)) notFound()
+
   const league = await getLeagueForMember(getDb(), id, userId)
 
   // The same answer the API gives a non-member, for the same reason: a page that
   // rendered "you are not a member of Thursday Film Club" would confirm it exists.
   if (!league) notFound()
+
+  // For its side effect, as the league page's call is: a read that needs results
+  // finalises a round whose voting has closed, so the archive cannot be staler than
+  // the page that links to it.
+  await resolveCurrentRound(getDb(), league.id, now())
 
   const seasons = await listSeasons(getDb(), league.id)
   const tables = await Promise.all(

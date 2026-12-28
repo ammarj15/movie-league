@@ -162,6 +162,12 @@ export async function listSeasons(db: Db, leagueId: string): Promise<SeasonRow[]
     .orderBy(desc(seasons.number))
 }
 
+/** One season by id, whatever its status. */
+export async function getSeason(db: Db, seasonId: string): Promise<SeasonRow | null> {
+  const [season] = await db.select().from(seasons).where(eq(seasons.id, seasonId)).limit(1)
+  return season ?? null
+}
+
 /** The league's running season, if it has one. */
 export async function getRunningSeason(db: Db, leagueId: string): Promise<SeasonRow | null> {
   const [season] = await db

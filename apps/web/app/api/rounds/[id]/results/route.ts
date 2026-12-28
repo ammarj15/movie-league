@@ -62,10 +62,9 @@ export async function GET(_request: Request, context: Context): Promise<Response
   const resolved = await resolveRound(id)
   if (!resolved.ok) return resolved.response
 
-  const { round, phase, league } = resolved.context
-  const names = new Map(league.members.map((member) => [member.userId, member.displayName]))
+  const { round, phase } = resolved.context
 
-  const results = await buildResults(getDb(), round.id, phase, names)
+  const results = await buildResults(getDb(), round.id, phase)
   if (!results) return forbidden(notPublished(phase))
 
   return ok({

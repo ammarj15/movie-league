@@ -11,7 +11,7 @@ import { membersNeededToStartSeason, rosterIsOpen } from '@movie-league/core'
 import { getSessionUserId } from '@/lib/auth'
 import { getDb } from '@/lib/db'
 import { now } from '@/lib/clock'
-import { buildStandings } from '@/lib/api/standings'
+import { latestStandings } from '@/lib/api/standings'
 import { CommissionerControls } from './commissioner-controls'
 import { Leaderboard } from './leaderboard'
 import { InvitePanel } from './invite-panel'
@@ -43,11 +43,13 @@ export default async function LeaguePage({ params }: { params: Promise<{ id: str
   const current = await resolveCurrentRound(getDb(), league.id, instant)
   const mySubmission = current ? await getMySubmission(getDb(), current.round.id, userId) : null
 
-  // The LATEST season, not the running one. Finalising the last round ends the season
-  // and leaves no current round, so reading the running season here would blank the
-  // table at the exact moment somebody came to look at it.
-  const [latestSeason] = await listSeasons(getDb(), league.id)
-  const standings = latestSeason ? await buildStandings(getDb(), latestSeason) : null
+  // The newest season that HAS a table, not the running one and not simply the newest.
+  // Finalising the last round ends a season and leaves no current round, so reading the
+  // running season would blank the table at the moment somebody came to look at it --
+  // and a season whose first round has not finalised yet would hide the one before it
+  // for weeks.
+  const standings = await latestStandings(getDb(), league.id)
+  const hasSeasons = (await listSeasons(getDb(), league.id)).length > 0
 
   // The roster locks when round 1 OPENS, not when a season is created -- a season
   // scheduled but not yet open still lets the commissioner change who is in it.
@@ -92,7 +94,20 @@ export default async function LeaguePage({ params }: { params: Promise<{ id: str
         maxMembers={league.maxMembers}
       />
 
-      {standings && <Leaderboard standings={standings} leagueId={league.id} />}
+      {standings ? (
+        <Leaderboard standings={standings} leagueId={league.id} />
+      ) : (
+        // The archive link lives inside the leaderboard, so a league with seasons but
+        // no table yet would have no way to reach it at all.
+        hasSeasons && (
+          <Link
+            href={`/leagues/${league.id}/seasons`}
+            className="text-sm underline underline-offset-4 opacity-70"
+          >
+            Past seasons
+          </Link>
+        )
+      )}
 
       {current ? (
         <RoundPanel

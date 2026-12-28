@@ -92,6 +92,7 @@ export {
   commissionerLeave,
   countActiveMembers,
   listActiveMemberIds,
+  listAllMemberIds,
   deleteLeague,
   getJoinTarget,
   joinLeague,
@@ -103,6 +104,7 @@ export {
 } from './queries/roster'
 export {
   getRunningSeason,
+  getSeason,
   getSeasonLeagueId,
   listSeasons,
   isSeasonInProgress,

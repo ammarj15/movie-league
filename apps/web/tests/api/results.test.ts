@@ -29,6 +29,7 @@ import {
   castBallot,
   createLeague,
   joinLeague,
+  kickMember,
   listRoundResults,
   profiles,
   putSubmission,
@@ -461,5 +462,41 @@ describe('a ballot arriving around finalisation', () => {
     await expect(
       castBallot(harness.db, { roundId, voterId: dennis, ranking: [adasFilm] }),
     ).rejects.toBeInstanceOf(VoteError)
+  })
+})
+
+describe('after somebody is kicked', () => {
+  /**
+   * SPEC.md § Roster is locked lets the commissioner kick between seasons, and
+   * § Data model keeps the departed member's row "so past-season standings stay
+   * intact and attributable". A finished round they played in therefore has to stay
+   * readable -- and it is their *name* that has to survive, not just their score.
+   *
+   * M8's pre-review found this returning a 500: `readScoringInput` built the member
+   * list from the ACTIVE roster, and `roundBreakdown` refuses a submission from
+   * somebody who is not on it.
+   */
+  beforeEach(async () => {
+    await exampleC()
+    atTime(afterVoting)
+    await roundFor(ada)
+    await kickMember(harness.db, { leagueId, userId: grace })
+  })
+
+  it('still serves the round the departed member played in', async () => {
+    const { status, results } = await resultsFor(ada)
+
+    expect(status).toBe(200)
+    expect(byUser(results!, grace).score).toBe(6)
+  })
+
+  it('still knows their name, here and on the leaderboard', async () => {
+    // Two pages read this from two different queries. Naming them on one and calling
+    // them "A former member" on the other, for the same row in the same league, is
+    // what the pre-review actually found.
+    const { results } = await resultsFor(ada)
+
+    expect(byUser(results!, grace).displayName).toBe('Grace')
+    expect(byUser(results!, ada).awards.map((award) => award.displayName)).toContain('Grace')
   })
 })

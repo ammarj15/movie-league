@@ -43,12 +43,7 @@ export default async function RoundPage({ params }: { params: Promise<{ id: stri
   // DECISIONS.md § "Pages read through the query layer" gives: the page and the route
   // go through the same builder, so neither can redact differently from the other.
   // Null until the round finalises -- the gate is inside `buildResults`.
-  const results = await buildResults(
-    getDb(),
-    round.id,
-    phase,
-    new Map(league.members.map((member) => [member.userId, member.displayName])),
-  )
+  const results = await buildResults(getDb(), round.id, phase)
 
   return (
     <main className="mx-auto flex min-h-dvh w-full max-w-md flex-col gap-8 px-5 py-10">

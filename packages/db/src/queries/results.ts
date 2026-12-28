@@ -23,6 +23,7 @@
 
 import { and, asc, eq, sql } from 'drizzle-orm'
 import {
+  canEndSeasonEarly,
   isDueForFinalisation,
   planRound,
   roundPhase,
@@ -36,6 +37,7 @@ import {
 import type { Db } from '../client'
 import {
   leagueMembers,
+  leagues,
   roundResults,
   rounds,
   seasons,
@@ -45,15 +47,17 @@ import {
   type RoundRow,
   type SeasonRow,
 } from '../schema'
-import { listActiveMemberIds } from './roster'
+import { countActiveMembers, listActiveMemberIds, listAllMemberIds } from './roster'
 import {
   appendRoundRow,
   countCountingRounds,
+  getSubmissionTimes,
   nextLiveRound,
   RoundError,
   roundWithZone,
   stateOf,
 } from './round-chain'
+import { countBallotedVoters } from './votes'
 
 /**
  * What a call to `finaliseRound` did.
@@ -69,10 +73,6 @@ export interface Finalisation {
   readonly outcome: FinaliseOutcome
   /** The round as it now stands. */
   readonly round: RoundRow
-  /** The round this finalisation opened, rebased or newly written. Null when none. */
-  readonly nextRound: RoundRow | null
-  /** The season, carrying its ending if this finalisation was the last round's. */
-  readonly season: SeasonRow
 }
 
 /**
@@ -113,10 +113,10 @@ export async function finaliseRound(db: Db, roundId: string, now: Date): Promise
     // idempotent case SPEC.md asks for by name; a cancelled round never had results
     // and never will.
     if (round.status === 'finalised') {
-      return { outcome: 'already_finalised' as const, round, nextRound: null, season }
+      return { outcome: 'already_finalised' as const, round }
     }
     if (round.status === 'cancelled') {
-      return { outcome: 'not_due' as const, round, nextRound: null, season }
+      return { outcome: 'not_due' as const, round }
     }
 
     // The phase, derived from rows read INSIDE the lock. Deriving it outside and
@@ -141,7 +141,7 @@ export async function finaliseRound(db: Db, roundId: string, now: Date): Promise
       ballots.length,
     )
     if (!isDueForFinalisation(roundPhase(state, now))) {
-      return { outcome: 'not_due' as const, round, nextRound: null, season }
+      return { outcome: 'not_due' as const, round }
     }
 
     const scored = scoreRound({
@@ -170,11 +170,14 @@ export async function finaliseRound(db: Db, roundId: string, now: Date): Promise
       .returning()
     if (!finalised) throw new RoundError('the round could not be finalised')
 
-    const nextRound = await openNextRound(tx, season, timeZone, now)
-    const ended =
-      nextRound === null ? await endSeasonRow(tx, season, members, now) : season
+    // Nothing left to open means the season is over, and closing it is part of the
+    // same transaction: a season whose last round is finalised but which is still
+    // running would have no round to show and no standing to publish.
+    if ((await openNextRound(tx, season, timeZone, now)) === null) {
+      await endSeasonRow(tx, season, members, now)
+    }
 
-    return { outcome: 'finalised' as const, round: finalised, nextRound, season: ended }
+    return { outcome: 'finalised' as const, round: finalised }
   })
 }
 
@@ -269,6 +272,14 @@ async function endSeasonRow(
  * speaks of the round the league is on because that is usually the only one, but a
  * commissioner who appended a round mid-season leaves a second, and a scheduled round
  * belonging to a season that has ended is a round that can never open.
+ *
+ * **Each of those rounds is locked and its phase re-derived here**, not merely in the
+ * route. The route's check happened in a different transaction, and SPEC.md § Short
+ * rounds is absolute: *"A round that has reached `watching` can never be cancelled or
+ * expire."* A third film arriving between the two walks a round from `submitting` to
+ * `watching`, and a blanket `UPDATE ... WHERE status = 'active'` would cancel it
+ * anyway. This is the same check-then-write hazard M8's whole lock contract exists for,
+ * so it gets the same answer: take the row, then decide. Found by M8's pre-review.
  */
 export async function endSeasonEarly(
   db: Db,
@@ -276,6 +287,8 @@ export async function endSeasonEarly(
   now: Date,
 ): Promise<{ season: SeasonRow; cancelled: number }> {
   return db.transaction(async (tx) => {
+    await tx.execute(sql`SET LOCAL idle_in_transaction_session_timeout = '15s'`)
+
     const [season] = await tx
       .select()
       .from(seasons)
@@ -284,6 +297,35 @@ export async function endSeasonEarly(
       .limit(1)
     if (!season) throw new RoundError('no such season')
     if (season.status !== null) throw new RoundError('this season has already ended')
+
+    const [league] = await tx
+      .select({ timeZone: leagues.timeZone })
+      .from(leagues)
+      .where(eq(leagues.id, season.leagueId))
+      .limit(1)
+    if (!league) throw new RoundError('no such league')
+
+    const live = await tx
+      .select()
+      .from(rounds)
+      .where(and(eq(rounds.seasonId, seasonId), eq(rounds.status, 'active')))
+      .for('update')
+    const activeMembers = await countActiveMembers(tx, season.leagueId)
+
+    for (const round of live) {
+      const state = stateOf(
+        round,
+        league.timeZone,
+        await getSubmissionTimes(tx, round.id),
+        activeMembers,
+        await countBallotedVoters(tx, round.id),
+      )
+      if (canEndSeasonEarly(roundPhase(state, now)) === 'rejected') {
+        throw new RoundError(
+          'a round that is being watched or voted on cannot be cancelled, so the season cannot end yet',
+        )
+      }
+    }
 
     const discarded = await tx
       .update(rounds)
@@ -349,27 +391,44 @@ export async function listFinalisedRounds(
   db: Db,
   seasonId: string,
 ): Promise<FinalisedRoundResults[]> {
-  const played = await db
-    .select({ id: rounds.id, index: rounds.index, prompt: rounds.prompt })
+  // One query, not one per round. The archive renders every season of a league and the
+  // league page renders one on every load, both over a `max: 1` pool -- a `listRoundResults`
+  // per round turned an eight-round season into eight round-trips of a three-table
+  // join. Ordered the same way `listRoundResults` orders a single round, so a table
+  // read from here and one read from there cannot disagree about who comes first.
+  const rows = await db
+    .select({ round: rounds, result: roundResults })
     .from(rounds)
+    .innerJoin(roundResults, eq(roundResults.roundId, rounds.id))
+    .innerJoin(seasons, eq(seasons.id, rounds.seasonId))
+    .innerJoin(
+      leagueMembers,
+      and(
+        eq(leagueMembers.leagueId, seasons.leagueId),
+        eq(leagueMembers.userId, roundResults.userId),
+      ),
+    )
     .where(and(eq(rounds.seasonId, seasonId), eq(rounds.status, 'finalised')))
-    .orderBy(asc(rounds.index))
+    .orderBy(asc(rounds.index), asc(leagueMembers.joinedAt), asc(roundResults.userId))
 
-  const out: FinalisedRoundResults[] = []
-  for (const round of played) {
-    const results = await listRoundResults(db, round.id)
-    out.push({
+  const byRound = new Map<string, FinalisedRoundResults>()
+  for (const { round, result } of rows) {
+    const existing = byRound.get(round.id)
+    if (existing) {
+      ;(existing.results as RoundResultRow[]).push(result)
+      continue
+    }
+    byRound.set(round.id, {
       roundId: round.id,
       index: round.index,
       prompt: round.prompt,
-      // Every row of a round carries the same instant -- they are written by one
-      // statement -- so the first is the round's.
-      finalisedAt: results[0]?.finalisedAt ?? new Date(0),
-      results,
+      // Every row of a round carries the same instant -- one statement wrote them.
+      finalisedAt: result.finalisedAt,
+      results: [result],
     })
   }
 
-  return out
+  return [...byRound.values()]
 }
 
 /** The shape `seasonStandings` takes, from the shape the database holds. */
@@ -412,7 +471,13 @@ export async function readScoringInput(db: Db, roundId: string): Promise<RoundSc
   if (picks.length === 0) return null
 
   return {
-    members: await listActiveMemberIds(db, found.leagueId),
+    // EVERY member, departed included -- not `listActiveMemberIds`. `roundBreakdown`
+    // refuses a submission from somebody who is not in this list, and kicking is legal
+    // between seasons, so the active roster makes every results page of every round
+    // that member submitted to throw the moment they are kicked. Their rows are kept
+    // precisely so a finished round stays readable; this is the read that needs them.
+    // Found by M8's pre-review, which reproduced the 500.
+    members: await listAllMemberIds(db, found.leagueId),
     submissions: picks,
     ballots: await readBallots(db, roundId),
   }

@@ -1,11 +1,5 @@
 import { canEndSeasonEarly, type EndSeasonVerdict, type RoundPhase } from '@movie-league/core'
-import {
-  endSeasonEarly,
-  finaliseRound,
-  getSeasonLeagueId,
-  listSeasons,
-  RoundError,
-} from '@movie-league/db'
+import { endSeasonEarly, finaliseRound, getSeason, RoundError } from '@movie-league/db'
 import { getDb } from '@/lib/db'
 import { now } from '@/lib/clock'
 import { conflict, forbidden, isUuid, notFound, ok } from '@/lib/api/respond'
@@ -36,52 +30,66 @@ const whyNot = (phase: RoundPhase): string =>
  * `round_results` to exist. `canEndSeasonEarly` has shipped in core since M4 with all
  * eight phases tested; this is the half that was missing.
  *
- * Three answers, from that one predicate:
- *
- * - `rejected` -- `watching` or `voting`. 409, because the request is well-formed and
- *   the league's state refuses it.
- * - `finalise_first` -- `awaiting finalisation`. The round is finalised through the
- *   same function every other path uses, and counts normally. Note this almost never
- *   fires: resolving the season above already finalises a closed round, so by the time
- *   the verdict is read the phase is usually `finalised`. It stays because "usually"
- *   is not a guarantee, and because a round that became due between the two reads must
- *   not be silently discarded.
- * - `allowed` -- everything else. Every live round is cancelled and the season closes
- *   on the rounds that did complete.
+ * **The season is read before and after resolving it**, which is not bookkeeping.
+ * Resolving the league finalises a round whose voting has closed, and if that was the
+ * season's last planned round the season *ends inside that call* — there is then no
+ * running season left, and a route that only looked afterwards would answer 409
+ * "this season is not running" for a request that had just succeeded. SPEC.md
+ * § Edge cases puts this case under **allowed**. M8's pre-review reproduced the 409.
  */
 export async function POST(_request: Request, context: Context): Promise<Response> {
   const { id } = await context.params
   if (!isUuid(id)) return notFound()
 
+  const db = getDb()
+
   // The league is reached through the season, so a non-member gets the same 404 they
   // get everywhere else -- before anything about the season is read back to them.
-  const leagueId = await getSeasonLeagueId(getDb(), id)
-  if (!leagueId) return notFound()
+  const before = await getSeason(db, id)
+  if (!before) return notFound()
 
-  const resolved = await resolveSeason(leagueId)
+  const resolved = await resolveSeason(before.leagueId)
   if (!resolved.ok) return resolved.response
 
   const { actorIsCommissioner, current } = resolved.context
   if (!actorIsCommissioner) return forbidden('Only the commissioner can end a season.')
 
-  // No running season, or one that is not this one. Either way there is nothing here
-  // to end, and saying which would tell a member about a season they are not in.
+  if (before.status !== null) {
+    return conflict('no_running_season', 'This season has already ended.')
+  }
+
+  // Resolving may have ended it, by finalising its last round. That is this request
+  // succeeding, not failing.
+  const after = await getSeason(db, id)
+  if (after && after.status !== null) {
+    return ok({
+      season: { ...serialiseSeason(after), championIds: after.championIds },
+      standings: await buildStandings(db, after),
+    })
+  }
+
   if (!current || current.season.id !== id) {
     return conflict('no_running_season', 'This season is not running.')
   }
 
-  const verdict: EndSeasonVerdict = canEndSeasonEarly(current.phase)
-  if (verdict === 'rejected') {
-    return conflict('round_in_progress', whyNot(current.phase))
-  }
-
-  if (verdict === 'finalise_first') {
-    await finaliseRound(getDb(), current.round.id, now())
-  }
-
   try {
-    await endSeasonEarly(getDb(), id, now())
+    const verdict: EndSeasonVerdict = canEndSeasonEarly(current.phase)
+    if (verdict === 'rejected') {
+      return conflict('round_in_progress', whyNot(current.phase))
+    }
+
+    // Rarely reached: resolving the league above already finalises a closed round. It
+    // stays because "already" is not a guarantee -- a round that became due between
+    // the two reads must be finalised and counted rather than silently discarded.
+    if (verdict === 'finalise_first') {
+      await finaliseRound(db, current.round.id, now())
+    }
+
+    await endSeasonEarly(db, id, now())
   } catch (error) {
+    // `endSeasonEarly` re-derives every live round's phase under its own row lock, so
+    // a round that moved into `watching` since the check above is refused here rather
+    // than cancelled. 409, because the request was well formed.
     if (error instanceof RoundError) return conflict('cannot_end', error.message)
     throw error
   }
@@ -89,11 +97,11 @@ export async function POST(_request: Request, context: Context): Promise<Respons
   // Re-read, so the caller is told what the season now is rather than what they asked
   // for -- `abandoned` rather than `complete` when too few rounds were played, which
   // is a decision the write made and not one the request carried.
-  const [ended] = (await listSeasons(getDb(), leagueId)).filter((season) => season.id === id)
+  const ended = await getSeason(db, id)
   if (!ended) throw new Error('the season was ended but could not be read back')
 
   return ok({
     season: { ...serialiseSeason(ended), championIds: ended.championIds },
-    standings: await buildStandings(getDb(), ended),
+    standings: await buildStandings(db, ended),
   })
 }

@@ -739,6 +739,55 @@ with the route's phase check out of the way, is still refused by the `status` it
 inside its own `FOR UPDATE`. Those are the only two outcomes the shared row lock permits, but
 the claim rests on the lock being on the same row rather than on a test that raced them.
 
+**The pre-review subagent found seven more, two of which it reproduced by running code.**
+It traced every path to a `submissions.user_id`, a reaction or another member's ranking
+through `buildResults`, `readScoringInput`, `listRoundResults`, `listFinalisedRounds`,
+`buildStandings`, both serialisers and all three new endpoints, and could not construct a
+request that returns one before the write; it checked every query inside the finalisation
+transaction for a `db` that should be a `tx` and found none; and it walked cancelled,
+expired, replacement, appended, at-length and already-complete seasons without getting two
+rounds live at once. What it did find:
+
+- **A kicked member made every results page of every round they played a 500.**
+  `readScoringInput` built its member list from the *active* roster, and `roundBreakdown`
+  refuses a submission from somebody not on it. Kicking is legal between seasons and the
+  departed row is kept precisely so a finished round stays attributable — `buildStandings`
+  already solved this and documented it; this one read did not get the memo. Reproduced by
+  the reviewer: 200 before the kick, `ScoringError` after.
+- **Ending a season on its last round answered 409 for a request that succeeded.** Resolving
+  the league finalises the closed round, which *ends the season inside that call*; the route
+  then found no running season and called it an error. SPEC.md puts that row under
+  **allowed**. Reproduced, with the season row reading `complete` while the commissioner got
+  "This season is not running." There was no test for that row of SPEC's table at all; there
+  are two now, including one for the cancelled ghost round the non-last case leaves behind.
+- **The same departed member was named two ways on two pages** — "A former member" on the
+  results page, their real name on the archive, for one row in one league.
+- **A finished season with drop-lowest *off* was told there were "too few rounds" for a
+  drop.** The `complete` branch was checked before the `dropLowest` one. The live branch had
+  it right; the final branch did not.
+- **Starting a new season hid the previous one's table and the only link to the archive.**
+  The leaderboard keyed on the latest season, which has no table for its first three weeks,
+  and the "Past seasons" link lived inside the leaderboard.
+- **`canEndSeasonEarly` was reimplemented as two comparisons in a component**, against
+  CLAUDE.md's "no league logic in components" — and the core version is exhaustive over
+  `RoundPhase` while a hand-written pair is one new phase from being wrong.
+- **`endSeasonEarly` cancelled rounds without a round lock**, re-deriving nothing. A third
+  film arriving between the route's check and the write walks a round into `watching`, which
+  SPEC says can never be cancelled. Same TOCTOU class as the one this milestone's lock
+  contract exists for.
+
+And three smaller: the archive did not trigger finalisation, so it could render a season one
+round staler than the page linking to it; `listFinalisedRounds` was N+1, one three-table join
+per round per season on a `max: 1` pool, now one query; and the archive page took a raw
+param with no uuid guard, making a malformed id a 500 rather than a 404.
+
+**A third redundant index, found the same way as M7's two.** `round_results_user_id_idx`
+indexes a query that does not exist — every read of the table filters on `round_id`, the
+primary key's own prefix. Its comment argued for "this member's rounds", which nothing asks
+for. Dropped in **migration 0009**, applied live. I had found this one myself while the
+reviewer was running, which is not a defence: the comment was written confidently enough to
+survive being read twice.
+
 **Deferred, with reasons:** no email — the "results published" and "season ended" notifications
 are M9's, along with the tick that would finalise a round nobody has loaded. The commissioner's
 "End the season now" button was exercised through its route rather than its `window.confirm`,

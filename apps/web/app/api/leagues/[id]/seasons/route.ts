@@ -39,6 +39,12 @@ export async function GET(_request: Request, context: Context): Promise<Response
   const resolved = await resolveRoster(id)
   if (!resolved.ok) return resolved.response
 
+  // Resolved for its side effect: this is a read that needs results, so it finalises a
+  // round whose voting has closed before the tables below are built. Without it the
+  // archive can show a season one round staler than the league page does, which is
+  // precisely the "every read of a closed round finalises it" claim failing quietly.
+  await resolveSeason(id)
+
   const db = getDb()
   const seasons = await listSeasons(db, id)
 

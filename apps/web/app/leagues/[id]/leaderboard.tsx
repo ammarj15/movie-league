@@ -98,20 +98,25 @@ export function Leaderboard({
  */
 function summary(standings: StandingsView): string {
   const played = `${standings.countingRounds} of ${standings.plannedRounds} rounds`
+  const over = standings.status !== null
 
   if (standings.status === 'abandoned') {
     return `${played} played. Too few to decide a champion, so none was recorded.`
   }
-  if (standings.status === 'complete') {
-    return standings.dropApplied
-      ? `${played} played, each player's lowest dropped.`
-      : `${played} played. Too few for a drop, so every round counted.`
-  }
   if (standings.dropApplied) {
-    return `${played}, each player's lowest dropped.`
+    return over ? `${played} played, each player's lowest dropped.` : `${played}, each player's lowest dropped.`
   }
+  // Asked BEFORE "the season is over", not after. A finished season with the setting
+  // switched off was being told there were "too few rounds for a drop" -- true of a
+  // short season and a lie about a six-round one that simply never wanted the drop.
+  // M8's pre-review.
   if (!standings.dropLowest) {
-    return `${played}. Every round counts; drop-lowest is off for this season.`
+    return over
+      ? `${played} played. Every round counted; drop-lowest was off for this season.`
+      : `${played}. Every round counts; drop-lowest is off for this season.`
+  }
+  if (over) {
+    return `${played} played. Too few for a drop, so every round counted.`
   }
 
   return `${played}. Drop-lowest starts at ${minCountingRoundsForDropLowest}, so every round counts so far.`

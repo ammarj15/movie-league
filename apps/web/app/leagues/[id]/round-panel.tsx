@@ -3,7 +3,13 @@
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { useState } from 'react'
-import { addLocalDays, deadlineHourLocal, isAtDeadlineHour } from '@movie-league/core'
+import {
+  addLocalDays,
+  canEndSeasonEarly,
+  deadlineHourLocal,
+  isAtDeadlineHour,
+  type RoundPhase,
+} from '@movie-league/core'
 import { patch, post } from '@/lib/client/api'
 
 export interface RoundView {
@@ -110,7 +116,10 @@ export function RoundPanel({
       'End the season now? Standings are published from the rounds that finished, and any round still open is discarded.',
     ) && run(() => post(`/api/seasons/${seasonId}/end`, {}), 'Could not end the season.')
 
-  const canEndSeason = round.phase !== 'watching' && round.phase !== 'voting'
+  // Asked of core rather than restated here. CLAUDE.md: "no league logic in route
+  // handlers or components" -- and `canEndSeasonEarly` is exhaustive over `RoundPhase`
+  // while a hand-written pair of comparisons is one new phase away from being wrong.
+  const canEndSeason = canEndSeasonEarly(round.phase as RoundPhase) !== 'rejected'
 
   const deadline = deadlineFor(round.phase)
 

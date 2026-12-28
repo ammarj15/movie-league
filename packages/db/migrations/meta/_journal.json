@@ -64,6 +64,13 @@
       "when": 1798478665035,
       "tag": "0008_round_results",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1798478665036,
+      "tag": "0009_drop_unused_result_index",
+      "breakpoints": true
     }
   ]
 }

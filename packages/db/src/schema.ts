@@ -531,11 +531,12 @@ export const roundResults = pgTable(
       'round_results_a_winner_scored',
       sql`NOT ${table.isRoundWinner} OR ${table.score} > 0`,
     ),
-    // The season leaderboard reads every result of every round of a season through
-    // `rounds`, and the primary key's own btree is keyed the wrong way round for
-    // "this member's rounds". Not added: an index on (round_id), which is the
-    // primary key's prefix -- M7's review found two of those.
-    index('round_results_user_id_idx').on(table.userId),
+    // No index beyond the primary key. Every read of this table filters on
+    // `round_id`, which is the key's own prefix: `listRoundResults` drives off it and
+    // joins INTO `league_members`, and `listFinalisedRounds` does the same across a
+    // season. Nothing asks for "this member's rounds". 0008 added an index on
+    // `user_id` with a comment arguing for a query that does not exist; 0009 drops it.
+    // Third of its kind after the two M7's review found -- see 0007.
   ],
 ).enableRLS()
 
