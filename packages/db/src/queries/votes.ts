@@ -24,7 +24,17 @@ export class VoteError extends Error {
 export interface CastBallotInput {
   readonly roundId: string
   readonly voterId: string
-  /** Best first. `validateBallot` has already proved the ranks are 1..k with no gaps. */
+  /**
+   * Best first, which is the shape `validateBallot` returns and `scoreRound` takes.
+   *
+   * **The precondition is load-bearing**, so it is stated rather than implied: the
+   * caller has already proved the member's ranks were 1..k with no gaps, and sorted by
+   * them. The rank written below is the array position, which is therefore *exactly*
+   * the rank the member sent -- a reconstruction, not a renumbering. Handed an
+   * unvalidated list this would quietly renumber it, which is the one thing
+   * DECISIONS.md § "A ballot carries explicit ranks, not array order" rules out, so
+   * nothing but `validateBallot`'s output may be passed here.
+   */
   readonly ranking: readonly string[]
 }
 

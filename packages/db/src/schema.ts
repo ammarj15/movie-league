@@ -410,9 +410,11 @@ export const watches = pgTable(
       columns: [table.submissionId, table.roundId],
       foreignColumns: [submissions.id, submissions.roundId],
     }).onDelete('cascade'),
-    // Results night reads every watch in one round at once, and so does the round
-    // page for one member.
-    index('watches_round_user_idx').on(table.roundId, table.userId),
+    // No index beyond the unique above. "Every watch in this round" and "this
+    // member's watches in this round" are both prefixes of
+    // (round_id, user_id, submission_id), so the unique's own btree serves them;
+    // a second one on (round_id, user_id) is a strict prefix of it and buys
+    // nothing but a write. M6 added one, M7's review found it. See 0007.
   ],
 ).enableRLS()
 
@@ -467,9 +469,9 @@ export const votes = pgTable(
       columns: [table.submissionId, table.roundId],
       foreignColumns: [submissions.id, submissions.roundId],
     }).onDelete('cascade'),
-    // "Who has voted in this round", asked on every page load of a live round because
-    // the phase is derived from it, and "what did this voter rank" for one member.
-    index('votes_round_voter_idx').on(table.roundId, table.voterId),
+    // No index beyond the uniques above, for the same reason `watches` has none.
+    // "Who has voted in this round" and "what did this voter rank" are both prefixes
+    // of votes_one_place_per_film's (round_id, voter_id, submission_id).
   ],
 ).enableRLS()
 

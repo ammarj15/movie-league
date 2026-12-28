@@ -942,9 +942,13 @@ cover touch, pen and mouse in one code path. The buttons are not a fallback for 
 they are what a keyboard and a screen reader have, and a ranking that can only be made by
 dragging cannot be made by either. `touch-action: none` on the handle is what stops the
 browser taking the first vertical pixel as a scroll.
-**Cost:** two controls doing one job, and a row that is wider at 375px than a drag-only row
-would be. The buttons are 40px wide and the title truncates, which is the right thing to give
-up.
+**Cost:** two controls doing one job, and a row that is taller than a drag-only row would be.
+**This entry first said the title truncates and that this was the right thing to give up.** It
+was not, and the live run proved it within the hour: a handle, a number and three 40px controls
+leave about 115px at 375px, which renders *Dr. Strangelove or: How I Learned to Stop Worrying
+and Love the Bomb* as "Dr. Stran…". A ballot whose rows cannot be told apart is not a ballot,
+and the thing actually being traded was never the title -- it was vertical space. The controls
+take their own line and the title takes the width.
 
 ### The skip cost is read from config, and repeated in the confirmation
 **Chosen:** the ballot renders `skipped x skipPenalty` from `@movie-league/core`, and the
@@ -957,6 +961,23 @@ survives a config change and starts lying; `ballot.test.ts` pins the shown cost 
 `scoreRound` actually subtracts, because a warning that under-states the cost is worse than no
 warning.
 **Cost:** one extra tap to submit.
+
+### M8 must take the same row lock `castBallot` takes
+**Chosen:** recorded here rather than built, because M8 owns the other half.
+**The hazard:** the ballot route checks `canSubmitBallot(phase)` and `castBallot` does not
+re-check the phase inside its transaction, so a ballot can commit microseconds after
+`votingCloses` -- or after the last ballot has already closed the round. Today nothing reads
+the votes, so the window is harmless. The moment M8 writes `round_results`, a ballot landing
+inside that window is a score computed from rows that changed under it.
+**What closes it:** `castBallot` already takes `FOR UPDATE` on the **round** row, which is the
+right row to have taken. If M8's finalisation locks the same row before it reads any vote, the
+two serialise and the race cannot happen: either the ballot commits first and is scored, or
+finalisation commits first and the ballot's own re-read sees `finalised` and refuses. If M8
+locks anything else -- or nothing -- the lock here buys only the one-ballot-per-voter rule it
+was added for.
+**Why not now:** adding a phase check inside the transaction would need the clock and the whole
+derivation inside a database call, which is exactly the layering `packages/core` exists to
+prevent. The lock is the right mechanism; it needs its other end. Found by M7's pre-review.
 
 ## Things we got wrong
 

@@ -591,6 +591,40 @@ a ballot the API answers 403. `BallotFacts` now carries `eligible`, the cost is 
 and the panel says they cannot vote. The API test's fourth member — who never submits, and is
 the reason "every eligible voter" is smaller than "every member" in that fixture — pins it.
 
+**The pre-review subagent found six more, and could not find a leak.** It traced
+`listSubmissionOwners` to its single call site, asked `GET /api/rounds/:id` in every phase,
+probed the route with a foreign submission id, and tried `NaN`, `Infinity`, `1.5`, string
+ranks, non-uuid ids and an array-as-body looking for a 500. It reported no route by which
+another member's ballot, name or film escapes before finalisation. What it did find:
+
+- **DECISIONS.md argued for the bug the live run had just fixed.** The entry on the ranking UI
+  still said "the title truncates, which is the right thing to give up" — written before the
+  375px run, and left standing after it. One document called the tradeoff accepted while
+  PLAN.md and the code called taking it a mistake.
+- **The ballot heading promised something untrue of a finished round.** "N of M ballots in.
+  The round finishes as soon as everyone has voted" was rendered in all four states, so a
+  member of a round that ran its deadline out read it about a round that had already finished
+  without them.
+- **Two indexes indexed nothing their table's uniques did not.** `votes_round_voter_idx` is a
+  strict prefix of `votes_one_place_per_film`, and the same is true of M6's
+  `watches_round_user_idx` — a second btree on every write, for lookups the unique's own btree
+  already served. Both dropped in **migration 0007**, applied live. A redundant index left
+  alone because it belongs to a finished milestone is a redundant index forever.
+- **The reaction prompt could not be dismissed.** Its hint is SPEC's own sentence and ends "if
+  you haven't seen it, leave this blank", while the only control was a button disabled while
+  the box was blank. The advice and the affordance disagreed; there is a "Not seen it" beside
+  it now.
+- **`castBallot` reconstructs each rank from the array position**, which is exact only because
+  `validateBallot` proved contiguity first. True, and now stated as a precondition rather than
+  left as a convention one refactor from renumbering a ballot.
+- A dead line in the cascade test that deleted rows no test had created.
+
+**And one for M8, recorded rather than built:** the route checks the phase outside
+`castBallot`'s transaction, so a ballot can commit microseconds after the voting deadline.
+Harmless while nothing reads the votes. `castBallot` already locks the **round** row, which is
+the right row — M8's finalisation has to lock the same one before it reads a vote, or the lock
+buys only the rule it was added for. DECISIONS.md and M8 both say so now.
+
 **Three places this milestone went beyond PLAN.md or SPEC.md**, each amended there and argued in
 DECISIONS.md: the ballot body carries **explicit ranks** rather than array order, because
 "a ballot of `{1,3}` is rejected at the API" is a rule a bare list of ids cannot express; a
@@ -620,8 +654,15 @@ is the same line `lineup` is on.
 - Season leaderboard with points, round wins, and drop-lowest applied.
 - Past-seasons archive.
 
+**Finalisation must take the row lock `castBallot` already takes** -- `FOR UPDATE` on the
+**round** row, before it reads a single vote. M7's pre-review found the window: the ballot
+route checks the phase outside the transaction, so a ballot can commit microseconds after the
+voting deadline. Harmless while nothing reads the votes; a score computed from rows that moved
+under it the moment M8 does. See DECISIONS.md.
+
 **Verify:** Test proving a second finalisation of the same round changes nothing. Test that
-`GET /api/rounds/:id/results` returns 403 before finalisation. Full-season test asserting
+`GET /api/rounds/:id/results` returns 403 before finalisation. Test that a ballot arriving
+concurrently with finalisation either lands before it and is scored, or is refused. Full-season test asserting
 final standings against hand-computed values. Screenshots of results and leaderboard.
 
 ---

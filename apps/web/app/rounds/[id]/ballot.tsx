@@ -54,6 +54,16 @@ export function Ballot({
   const byId = new Map(rankable.map((entry) => [entry.submissionId, entry]))
 
   const [ranking, setRanking] = useState<string[]>([])
+  /**
+   * Films whose reaction prompt this member has waved away.
+   *
+   * The hint under that field is SPEC.md's own sentence and ends "if you haven't seen
+   * it, leave this blank" -- but the only control was a button disabled while the box
+   * was blank, so a member who followed the advice was left with the form sitting over
+   * their skip cost for good. Session-only, deliberately: there is nothing to store,
+   * because not writing a reaction is already the absence of a row.
+   */
+  const [waved, setWaved] = useState<readonly string[]>([])
   const [confirming, setConfirming] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -66,7 +76,10 @@ export function Ballot({
   // a time, because a column of identical inputs is not a prompt, it is a form.
   const needsReaction = ranking
     .map((id) => byId.get(id))
-    .find((entry) => entry !== undefined && entry.myReaction === null)
+    .find(
+      (entry) =>
+        entry !== undefined && entry.myReaction === null && !waved.includes(entry.submissionId),
+    )
 
   const move = (from: number, to: number) => {
     if (to < 0 || to >= ranking.length || from === to) return
@@ -100,7 +113,7 @@ export function Ballot({
   if (ballot.ranking !== null) {
     return (
       <section className="border-ink/15 flex flex-col gap-3 rounded-xl border p-4">
-        <Heading ballot={ballot} />
+        <Heading ballot={ballot} open={open} />
         <p className="text-sm opacity-70">
           Your ballot is in. A ballot is final once submitted, so this is how it stays.
         </p>
@@ -123,7 +136,7 @@ export function Ballot({
   if (!ballot.eligible) {
     return (
       <section className="border-ink/15 flex flex-col gap-2 rounded-xl border p-4">
-        <Heading ballot={ballot} />
+        <Heading ballot={ballot} open={open} />
         <p className="text-sm opacity-70">
           You did not submit a film this round, so you cannot vote in it. The round scores you 0 and
           finishes without waiting for you.
@@ -135,7 +148,7 @@ export function Ballot({
   if (!open) {
     return (
       <section className="border-ink/15 flex flex-col gap-2 rounded-xl border p-4">
-        <Heading ballot={ballot} />
+        <Heading ballot={ballot} open={open} />
         <p className="text-sm opacity-70">
           You did not vote in this round, so it scores you 0 — and your skips still gave every other
           film a point.
@@ -146,7 +159,7 @@ export function Ballot({
 
   return (
     <section className="border-ink/15 flex flex-col gap-4 rounded-xl border p-4">
-      <Heading ballot={ballot} />
+      <Heading ballot={ballot} open={open} />
 
       <RankedList
         ranking={ranking}
@@ -185,7 +198,12 @@ export function Ballot({
 
       {/* SPEC.md § Vote step 2: a film ranked but never watched prompts inline. */}
       {needsReaction !== undefined && (
-        <InlineReaction key={needsReaction.submissionId} roundId={roundId} entry={needsReaction} />
+        <InlineReaction
+          key={needsReaction.submissionId}
+          roundId={roundId}
+          entry={needsReaction}
+          onWave={() => setWaved((current) => [...current, needsReaction.submissionId])}
+        />
       )}
 
       <CostLine skipped={skipped} penalty={penalty} past={false} />
@@ -239,12 +257,20 @@ export function Ballot({
   )
 }
 
-const Heading = ({ ballot }: { ballot: BallotView }) => (
+/**
+ * The count, and -- only while it can still be true -- what it is counting towards.
+ *
+ * "The round finishes as soon as everyone has voted" is a promise about a round that
+ * has not finished. Rendered unconditionally it told a member of a round that ran its
+ * deadline out "1 of 3 ballots in, the round finishes as soon as everyone has voted"
+ * about a round that had already finished without them.
+ */
+const Heading = ({ ballot, open }: { ballot: BallotView; open: boolean }) => (
   <div>
     <h2 className="text-base font-medium">Your ballot</h2>
     <p className="mt-1 text-sm opacity-70">
-      {ballot.votersIn} of {ballot.eligibleVoters} ballots in. The round finishes as soon as
-      everyone has voted.
+      {ballot.votersIn} of {ballot.eligibleVoters} ballots in
+      {open ? '. The round finishes as soon as everyone has voted.' : ' when the round closed.'}
     </p>
   </div>
 )
@@ -428,7 +454,16 @@ function RankedList({
  * watched | Allowed; prompts for the reaction inline." It writes through the same
  * watch route the lineup does, so there is one way to record a watch.
  */
-function InlineReaction({ roundId, entry }: { roundId: string; entry: LineupFilmView }) {
+function InlineReaction({
+  roundId,
+  entry,
+  onWave,
+}: {
+  roundId: string
+  entry: LineupFilmView
+  /** "I have not seen it", which is what the hint tells them leaving it blank means. */
+  onWave: () => void
+}) {
   const router = useRouter()
   const [reaction, setReaction] = useState('')
   const [busy, setBusy] = useState(false)
@@ -464,13 +499,23 @@ function InlineReaction({ roundId, entry }: { roundId: string; entry: LineupFilm
         onChange={setReaction}
         label="What did you make of it?"
       />
-      <button
-        type="submit"
-        disabled={busy || written === 0 || written > reactionMaxLength}
-        className="border-ink/20 min-h-12 rounded-lg border px-4 text-base font-medium disabled:opacity-50"
-      >
-        {busy ? 'Saving…' : 'Mark watched'}
-      </button>
+      <div className="flex flex-wrap gap-2">
+        <button
+          type="submit"
+          disabled={busy || written === 0 || written > reactionMaxLength}
+          className="border-ink/20 min-h-12 flex-1 rounded-lg border px-4 text-base font-medium disabled:opacity-50"
+        >
+          {busy ? 'Saving…' : 'Mark watched'}
+        </button>
+        <button
+          type="button"
+          onClick={onWave}
+          disabled={busy}
+          className="border-ink/20 min-h-12 flex-1 rounded-lg border px-4 text-base font-medium disabled:opacity-50"
+        >
+          Not seen it
+        </button>
+      </div>
       {error && (
         <p role="alert" className="text-sm text-red-600 dark:text-red-400">
           {error}

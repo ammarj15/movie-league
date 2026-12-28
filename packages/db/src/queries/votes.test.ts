@@ -15,7 +15,6 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { eq } from 'drizzle-orm'
 import { createTestDb, type TestDb } from '../testing/pglite'
 import { rejectionMessage } from '../testing/rejection'
 import { profiles, votes, type RoundRow } from '../schema'
@@ -256,7 +255,6 @@ describe('what the database refuses', () => {
     // has three films, so this is unreachable in a live round -- but a vote pointing at
     // a submission that no longer exists would be a row scoring could not attribute.
     await castBallot(harness.db, { roundId: roundOne.id, voterId: id(1), ranking: [theirs] })
-    await harness.db.delete(votes).where(eq(votes.voterId, id(3)))
 
     await harness.client.query(`DELETE FROM submissions WHERE id = '${theirs}'`)
 
