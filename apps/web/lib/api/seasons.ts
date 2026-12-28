@@ -274,6 +274,10 @@ export async function readRoundForMember(
   // with a deadline potentially in between them.
   const phase = roundPhase(state, instant)
 
+  // Read once: it is the caller's own pick, and whether they have one is also what
+  // makes them an eligible voter.
+  const mySubmission = await getMySubmission(db, found.round.id, userId)
+
   return {
     league,
     actorIsCommissioner: league.myRole === 'commissioner',
@@ -283,7 +287,7 @@ export async function readRoundForMember(
     viewer: {
       submissionCount: submittedAt.length,
       activeMembers,
-      mySubmission: await getMySubmission(db, found.round.id, userId),
+      mySubmission,
       lineup: await buildLineup(db, found.round.id, phase, userId),
       // Keyed on the same predicate the lineup is, and deliberately not on
       // `canSubmitBallot`: a member looking at a finished round should still see what
@@ -294,6 +298,7 @@ export async function readRoundForMember(
         found.round.id,
         userId,
         submittedAt.length,
+        mySubmission !== null,
         lineupIsVisible(phase),
       ),
     },

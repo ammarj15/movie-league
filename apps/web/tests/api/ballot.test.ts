@@ -100,6 +100,7 @@ interface BallotView {
   ranking: string[] | null
   votersIn: number
   eligibleVoters: number
+  eligible: boolean
   cost: { eligibleFilms: number; ranked: number; skipped: number; penalty: number }
 }
 
@@ -359,6 +360,28 @@ describe('the rejections', () => {
     expect(status).toBe(403)
     expect(body).toMatchObject({ error: 'forbidden' })
     expect(await storedBallots()).toEqual([])
+  })
+
+  it('tells the member who did not submit that they cannot vote, before they try', async () => {
+    // The route answers 403, and the round says so first -- otherwise the page shows
+    // Linus a ranking form, and the arithmetic beside it would be a skip penalty on a
+    // ballot the API will refuse. SPEC.md § Scoring: "No submission -- cannot vote."
+    const { round } = await roundFor(linus)
+
+    expect(round.ballot).toMatchObject({
+      eligible: false,
+      ranking: null,
+      votersIn: 0,
+      eligibleVoters: 3,
+      cost: { eligibleFilms: 0, ranked: 0, skipped: 0, penalty: 0 },
+    })
+
+    // And a member who DID submit is eligible, with a real cost.
+    const mine = await roundFor(ada)
+    expect(mine.round.ballot).toMatchObject({
+      eligible: true,
+      cost: { eligibleFilms: 2, skipped: 2, penalty: 4 },
+    })
   })
 
   it('tells a non-member nothing at all', async () => {

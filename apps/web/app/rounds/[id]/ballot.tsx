@@ -12,6 +12,8 @@ export interface BallotView {
   ranking: readonly string[] | null
   votersIn: number
   eligibleVoters: number
+  /** Whether this member has a film in the round, which is what makes them a voter. */
+  eligible: boolean
   cost: { eligibleFilms: number; ranked: number; skipped: number; penalty: number }
 }
 
@@ -111,6 +113,21 @@ export function Ballot({
           ))}
         </ol>
         <CostLine skipped={ballot.cost.skipped} penalty={ballot.cost.penalty} past />
+      </section>
+    )
+  }
+
+  // No film in the round, so no ballot. SPEC.md § Scoring: "No submission -- cannot
+  // vote. Scores 0." The route answers 403, and rendering a ranking form that cannot
+  // be submitted would be inviting somebody to do work for that refusal.
+  if (!ballot.eligible) {
+    return (
+      <section className="border-ink/15 flex flex-col gap-2 rounded-xl border p-4">
+        <Heading ballot={ballot} />
+        <p className="text-sm opacity-70">
+          You did not submit a film this round, so you cannot vote in it. The round scores you 0 and
+          finishes without waiting for you.
+        </p>
       </section>
     )
   }

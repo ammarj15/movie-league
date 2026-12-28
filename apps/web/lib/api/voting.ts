@@ -34,6 +34,16 @@ export interface BallotFacts {
    */
   readonly votersIn: number
   readonly eligibleVoters: number
+  /**
+   * Whether the caller is an eligible voter: a member with a film in this round.
+   *
+   * SPEC.md § Scoring, "No submission -- cannot vote". The route refuses their ballot
+   * with 403 and this is what lets the page say so instead of rendering a form that
+   * cannot be submitted. `cost` is zeroed for them, because a member who cannot vote
+   * cannot skip either -- they score 0 whatever happens, and a penalty beside that
+   * would be arithmetic about a ballot they will never cast.
+   */
+  readonly eligible: boolean
   /** What the caller would pay today for the films they have not ranked. */
   readonly cost: BallotCost
 }
@@ -50,6 +60,8 @@ export async function buildBallotFacts(
   roundId: string,
   userId: string,
   submissionCount: number,
+  /** Whether the caller has a film in this round, which is what makes them a voter. */
+  submitted: boolean,
   lineupVisible: boolean,
 ): Promise<BallotFacts | null> {
   if (!lineupVisible) return null
@@ -58,13 +70,15 @@ export async function buildBallotFacts(
   const votersIn = await countBallotedVoters(db, roundId)
 
   // E is the films this voter could rank: everyone else's. A member who did not submit
-  // cannot vote at all, and sees the count rather than a cost.
-  const eligibleFilms = Math.max(0, submissionCount - 1)
+  // is not a voter at all, so there is no E and no cost -- not "all of them skipped",
+  // which would put a penalty on screen for a ballot the API would refuse.
+  const eligibleFilms = submitted ? Math.max(0, submissionCount - 1) : 0
 
   return {
     ranking: mine.length === 0 ? null : mine.map((row) => row.submissionId),
     votersIn,
     eligibleVoters: submissionCount,
+    eligible: submitted,
     cost: ballotCost(eligibleFilms, mine.length),
   }
 }
