@@ -37,3 +37,50 @@ jobs:
       # credentials: the script builds with placeholders and searches for those.
       - name: no secret in the client bundle
         run: pnpm check:bundle
+
+  # Separate from `verify`, and running beside it rather than after: it needs browser
+  # binaries and a production build, which is minutes rather than seconds, and a unit
+  # test failing should not have to wait for a browser to find that out. Both jobs are
+  # required before a merge.
+  e2e:
+    name: end-to-end
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      # Chromium is ~100 MB and the download is most of this job on a cold cache. The
+      # lockfile is the key because that is what pins the Playwright version, and the
+      # Playwright version is what decides which browser build is wanted.
+      - name: cache the browser
+        id: browser-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+
+      - name: install the browser
+        if: steps.browser-cache.outputs.cache-hit != 'true'
+        run: pnpm e2e:install
+
+      # No services and no secrets. The suite brings its own PostgreSQL -- the real
+      # binaries, from `embedded-postgres` -- and stands in for Supabase auth, TMDB and
+      # Resend with fixtures on 127.0.0.1. See apps/web/e2e/fixtures/stack.ts.
+      - run: pnpm e2e
+
+      - name: keep the traces
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-traces
+          path: apps/web/e2e/.results/
+          retention-days: 7
+          if-no-files-found: ignore

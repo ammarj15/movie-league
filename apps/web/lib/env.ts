@@ -35,6 +35,21 @@ export const supabasePublishableKey = () => required('NEXT_PUBLIC_SUPABASE_PUBLI
 export const tmdbReadAccessToken = () => required('TMDB_READ_ACCESS_TOKEN')
 
 /**
+ * Where TMDB lives.
+ *
+ * Overridable, and defaulted rather than `required`, because M10 points it at a local
+ * fixture server: the end-to-end suite must run with no TMDB account, no rate limit and
+ * no network, and a catalogue that returns the same films every time is the only way an
+ * assertion about a lineup can be written down.
+ *
+ * Redirecting the base URL rather than stubbing `lib/tmdb.ts` is the whole point -- the
+ * real client still builds the URL, sets the bearer header and parses the payload, so
+ * the code under test is the code that ships. It weakens nothing: the token still goes
+ * only where this variable says, and only from the server.
+ */
+export const tmdbApiBase = () => process.env.TMDB_API_BASE ?? 'https://api.themoviedb.org/3'
+
+/**
  * The bearer token on `POST /api/internal/tick`.
  *
  * The whole of that route's authentication. It has no session -- Supabase Cron is not a
@@ -46,6 +61,17 @@ export const cronSecret = () => required('CRON_SECRET')
 
 /** Resend's API key. Server-side only: it can send mail as our domain. */
 export const resendApiKey = () => required('RESEND_API_KEY')
+
+/**
+ * Where Resend's send endpoint lives, for the same reason as `tmdbApiBase`.
+ *
+ * The end-to-end suite points it at a fixture that records what was sent instead of
+ * delivering it. That keeps the real adapter -- its timeout, its 4xx/5xx split, its
+ * logging -- in the path, which matters more here than anywhere else: the three
+ * `SendOutcome` values are the whole retry contract, and a stub returning `'sent'`
+ * would test nothing about them.
+ */
+export const resendApiBase = () => process.env.RESEND_API_BASE ?? 'https://api.resend.com'
 
 /** `Movie League <league@yourdomain.com>`. Must be a verified Resend sender. */
 export const emailFrom = () => required('EMAIL_FROM')

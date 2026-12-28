@@ -1,0 +1,19 @@
+{
+  // The end-to-end suite, typechecked but kept out of `next build`.
+  //
+  // `tsconfig.json` excludes `e2e/` on purpose: Next typechecks whatever that file
+  // includes, so a Playwright spec with a type error would fail a PRODUCTION build --
+  // and `pnpm check:bundle`, which builds to prove no secret is in the bundle, would
+  // start failing for reasons that have nothing to do with secrets.
+  //
+  // Nothing here is excused from checking. `pnpm --filter @movie-league/web typecheck`
+  // runs both projects, so `pnpm verify` still refuses a spec that does not compile.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "incremental": false,
+    "types": ["node"]
+  },
+  "include": ["e2e/**/*.ts", "playwright.config.ts"],
+  "exclude": ["node_modules"]
+}

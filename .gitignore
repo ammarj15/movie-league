@@ -12,6 +12,10 @@ dist/
 coverage/
 test-results/
 playwright-report/
+# the end-to-end stack writes itself down here while it runs, and leaves traces and
+# screenshots behind when something fails. Both are per-run and neither is source.
+apps/web/e2e/.stack/
+apps/web/e2e/.results/
 
 # secrets — never commit. See SETUP.md
 .env

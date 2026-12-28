@@ -976,6 +976,84 @@ Playwright over the main flows, against a real build.
 
 **Verify:** Playwright run output, all green, in CI. Trace/screenshots attached for each flow.
 
+### The stack, and why the app needed almost nothing added to it
+
+Twelve specs in six files, driving a real `next build` in a server of its own, at a 375px
+viewport. 22 seconds end to end on a warm build.
+
+**The app is not in test mode.** The suite swaps the three services the app talks to over
+HTTP for fixtures on 127.0.0.1 — Supabase auth, TMDB, Resend — by giving the server a
+different base URL for each. That is configuration, not a seam: `NEXT_PUBLIC_SUPABASE_URL`
+was already one, and `TMDB_API_BASE` and `RESEND_API_BASE` were added defaulting to the real
+hosts. So the real `@supabase/ssr` client, the real TMDB proxy and the real Resend adapter
+all run, and there is **no authentication bypass anywhere in the repo** — which was the
+alternative, and which would have put a second answer inside `getSessionUserId`.
+
+The one thing with no production counterpart is `E2E_CLOCK_FILE`: when set, `lib/clock.ts`
+reads the instant from a file on every call. A file rather than a control endpoint because
+Next does not promise a route handler and a Server Component share a module instance, and
+because Playwright's workers are separate processes from the setup that started the stack.
+
+The database is a **real PostgreSQL 17** from `embedded-postgres`, initialised per run under
+the OS temp directory. No Docker, no daemon, no service container, and no secrets in CI.
+
+### The eight things this milestone found
+
+- **`lib/db.ts` was opening a connection per bundle, not per process.** The module-level
+  `let` holding the pool is one handle per *module instance*, and Next splits server code
+  into several chunks — so `max: 1` "per warm serverless instance" was really one per bundle.
+  Cached on `globalThis` now. On Supabase this is invisible until the pooler's connection
+  limit is reached, i.e. under load and nowhere else.
+- **PGlite over a socket cannot serve this app, and the way it fails is a trap.** The first
+  version of the fixture used `@electric-sql/pglite-socket`. `postgres-js` runs with
+  `prepare: false` and pipelines Parse/Bind/Describe/Execute/Sync into one write; the bridge
+  framed that into separate messages and answered the trailing `Sync` with **nothing**, where
+  Postgres always answers `ReadyForQuery`. The driver waited, then reset the connection. Every
+  page that read the database rendered "a server error occurred" while short API requests
+  worked perfectly — which looks exactly like a bug in the app.
+- **Raising the socket server's connection cap traded a clean failure for a race.** With its
+  default of one connection the second module instance was refused; with ten, two connections
+  shared one PGlite session and clobbered each other's *unnamed* prepared statement, which is
+  `26000` intermittently and only under concurrency. Both were symptoms of the connection bug
+  above.
+- **The league page said "2 more members before a season can start." twice**, once in the
+  season form and once under the invite panel — within a phone's height of each other. The
+  suite refused to pick between two identical matches, which is how it was found. The
+  standalone line is now for members only; the commissioner reads it in the form.
+- **`awaiting_finalisation` is not reachable from a browser.** `isDueForFinalisation` is true
+  for exactly that phase, so the page load that would render it finalises the round first and
+  renders the results instead. The copy for it in the round view is defensive, not dead, but
+  nobody will ever see it. Worth knowing before somebody goes looking for why.
+- **A spec cannot ask whether a step rendered; it has to wait for one of two outcomes.**
+  `isVisible()` answers against the DOM as it is *now*, so straight after submitting the
+  sign-in code it said "no name step" every time and every sign-in then waited for a
+  navigation that was never coming.
+- **Next renders a `role="alert"` route announcer into every page**, so `getByRole('alert')`
+  is always ambiguous. Assertions about a page's own message are scoped to `<main>`.
+- **A display name is not unique on the league page**: the commissioner's hand-over control
+  is a `<select>` listing every other member, so a bare `getByText('Bruno')` matches the
+  roster row and an `<option>`.
+
+### Also done here, because it cost nothing and M9 could not
+
+M9's list of what it still owed included *"a tick that generates its own mail against live
+data"*, which it declined to do because creating three members and a running season on the
+live project is a production mutation. This suite has both as a matter of course and a Resend
+that records instead of delivering, so `scheduler.spec.ts` runs the real tick against a real
+league: 401 without the secret, three emails with it, and **nothing on the second and third
+run** — which is what the unique key on `notifications` is for and what nothing short of
+ticking twice can prove.
+
+### Known, and left alone
+
+- **`embedded-postgres` prints a "SYNCHRONOUS TERMINATION NOTICE" at the end of every run.**
+  Its exit hooks cannot run async work when Playwright exits the process. The teardown has
+  already stopped the cluster by then, so it is noise rather than a leak; a run killed with
+  Ctrl-C can leave one behind, and the next run says so by name rather than failing obscurely.
+- **The suite runs on one worker.** The league clock is a single file the whole stack reads,
+  so two specs moving it at once would each run against the other's calendar. Data is already
+  isolated per spec by unique addresses; time cannot be.
+
 ---
 
 ## M11 — Responsive polish and launch
