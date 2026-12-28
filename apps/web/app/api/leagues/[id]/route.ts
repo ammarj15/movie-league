@@ -25,10 +25,11 @@ export async function GET(_request: Request, context: Context): Promise<Response
 
   const season = await resolveSeason(id)
   const current = season.ok ? season.context.current : null
+  const mySubmission = season.ok ? season.context.mySubmission : null
 
   return ok({
     league: serialiseLeagueDetail(resolved.context.league),
     season: current ? serialiseSeason(current.season) : null,
-    currentRound: current ? serialiseCurrentRound(current) : null,
+    currentRound: current ? serialiseCurrentRound(current, mySubmission) : null,
   })
 }

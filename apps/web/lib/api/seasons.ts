@@ -15,7 +15,9 @@ import {
   type RoundSchedule,
 } from '@movie-league/core'
 import {
+  countActiveMembers,
   getLeagueForMember,
+  getMySubmission,
   getRoundWithLeague,
   getSubmissionTimes,
   resolveCurrentRound,
@@ -24,6 +26,7 @@ import {
   type LeagueDetail,
   type RoundRow,
   type SeasonRow,
+  type SubmissionWithFilm,
 } from '@movie-league/db'
 import { getDb } from '@/lib/db'
 import { now } from '@/lib/clock'
@@ -31,18 +34,60 @@ import { isUuid, notFound, unauthorized } from '@/lib/api/respond'
 import { getSessionUserId } from '@/lib/auth'
 
 /**
+ * What one viewer may be told about a round beyond the round itself.
+ *
+ * `mySubmission` is the caller's own pick and nobody else's. The counts name nobody,
+ * which is the whole test: anything that could identify a submitter stays out until the
+ * round finalises.
+ */
+export interface RoundViewerFacts {
+  readonly submissionCount: number
+  readonly activeMembers: number
+  readonly mySubmission: SubmissionWithFilm | null
+}
+
+/** A film, as a member may see it. Everything here came from TMDB. */
+export const serialiseFilm = (film: SubmissionWithFilm['film']) => ({
+  tmdbId: film.tmdbId,
+  title: film.title,
+  releaseYear: film.releaseYear,
+  runtime: film.runtime,
+  overview: film.overview,
+  posterPath: film.posterPath,
+  backdropPath: film.backdropPath,
+  director: film.director,
+  leadActor: film.leadActor,
+  collectionName: film.collectionName,
+  trailerKey: film.trailerKey,
+})
+
+/**
+ * The caller's own submission.
+ *
+ * `userId` is deliberately absent even here, where it would be the caller's own and
+ * therefore harmless. A serialiser that carries it is one copy-paste away from being
+ * reused for the lineup in M6, and SPEC.md § Visibility rule 2 is a security property.
+ */
+export const serialiseMySubmission = (submission: SubmissionWithFilm) => ({
+  tmdbId: submission.tmdbId,
+  film: serialiseFilm(submission.film),
+  createdAt: submission.createdAt.toISOString(),
+  updatedAt: submission.updatedAt.toISOString(),
+})
+
+/**
  * A round, as a member may see it at this phase.
  *
  * Note what is **not** here: anything about who submitted what. SPEC.md § Visibility
- * rule 2 makes submitter identity a security property rather than a UX one, and the
- * safest time to leave it out of a serialiser is before the column it would come from
- * exists. M5 and M6 add a lineup to this shape; they do not add a `userId`.
+ * rule 2 makes submitter identity a security property rather than a UX one. M6 adds the
+ * revealed lineup to this shape; it does not add a `userId`.
  */
 export const serialiseRound = (
   round: RoundRow,
   phase: RoundPhase,
   schedule: RoundSchedule,
   timeZone: string,
+  viewer: RoundViewerFacts,
 ) => ({
   id: round.id,
   index: round.index,
@@ -64,10 +109,26 @@ export const serialiseRound = (
    * beside a round that is still happily open.
    */
   expiresAt: latest(schedule.backstop, schedule.submissionCloses).toISOString(),
+  /**
+   * When `submitting` actually ended, which is the deadline unless every active member
+   * got there first. Null while the round is still taking films.
+   */
+  submissionsClosedAt:
+    schedule.closedEarlyAt === null ? null : schedule.closedEarlyAt.toISOString(),
+  submissionCount: viewer.submissionCount,
+  activeMembers: viewer.activeMembers,
+  mySubmission: viewer.mySubmission === null ? null : serialiseMySubmission(viewer.mySubmission),
 })
 
-export const serialiseCurrentRound = (current: CurrentRound) =>
-  serialiseRound(current.round, current.phase, current.schedule, current.timeZone)
+export const serialiseCurrentRound = (
+  current: CurrentRound,
+  mySubmission: SubmissionWithFilm | null,
+) =>
+  serialiseRound(current.round, current.phase, current.schedule, current.timeZone, {
+    submissionCount: current.submissionCount,
+    activeMembers: current.activeMembers,
+    mySubmission,
+  })
 
 export const serialiseSeason = (season: SeasonRow) => ({
   id: season.id,
@@ -83,6 +144,8 @@ export interface SeasonContext {
   readonly league: LeagueDetail
   readonly actorIsCommissioner: boolean
   readonly current: CurrentRound | null
+  /** The caller's own pick in the current round, if there is one and they made one. */
+  readonly mySubmission: SubmissionWithFilm | null
 }
 
 export type ResolvedSeason =
@@ -106,13 +169,16 @@ export async function resolveSeason(leagueId: string): Promise<ResolvedSeason> {
   const league = await getLeagueForMember(getDb(), leagueId, userId)
   if (!league) return { ok: false, response: notFound() }
 
+  const current = await resolveCurrentRound(getDb(), league.id, instant)
+
   return {
     ok: true,
     context: {
       userId,
       league,
       actorIsCommissioner: league.myRole === 'commissioner',
-      current: await resolveCurrentRound(getDb(), league.id, instant),
+      current,
+      mySubmission: current ? await getMySubmission(getDb(), current.round.id, userId) : null,
     },
   }
 }
@@ -124,11 +190,63 @@ export interface RoundContext {
   readonly round: RoundRow
   readonly phase: RoundPhase
   readonly schedule: RoundSchedule
+  readonly viewer: RoundViewerFacts
+  /** One instant for the whole resolution, so a re-derivation cannot straddle a deadline. */
+  readonly now: Date
 }
 
 export type ResolvedRound =
   | { readonly ok: true; readonly context: RoundContext }
   | { readonly ok: false; readonly response: Response }
+
+/**
+ * One round, derived, for a caller who is a member of its league. Null for everyone
+ * else -- including when the round does not exist, which is the same answer.
+ *
+ * Separate from `resolveRound` below so the round PAGE and `GET /api/rounds/:id` read
+ * through the same function rather than each deriving a phase for itself. DECISIONS.md
+ * § "Pages read through the query layer" is why the page does not simply call the API;
+ * this is what stops the two drifting apart anyway.
+ */
+export async function readRoundForMember(
+  roundId: string,
+  userId: string,
+  instant: Date,
+): Promise<Omit<RoundContext, 'userId'> | null> {
+  if (!isUuid(roundId)) return null
+
+  const db: Db = getDb()
+  const found = await getRoundWithLeague(db, roundId)
+  if (!found) return null
+
+  const league = await getLeagueForMember(db, found.leagueId, userId)
+  if (!league) return null
+
+  const submittedAt = await getSubmissionTimes(db, found.round.id)
+  const activeMembers = await countActiveMembers(db, found.leagueId)
+  const state = {
+    status: found.round.status,
+    prompt: found.round.prompt,
+    timeZone: league.timeZone,
+    times: found.round,
+    submittedAt,
+    activeMembers,
+  }
+
+  return {
+    league,
+    actorIsCommissioner: league.myRole === 'commissioner',
+    round: found.round,
+    phase: roundPhase(state, instant),
+    schedule: effectiveDeadlines(state, instant),
+    viewer: {
+      submissionCount: submittedAt.length,
+      activeMembers,
+      mySubmission: await getMySubmission(db, found.round.id, userId),
+    },
+    now: instant,
+  }
+}
 
 /**
  * The same, from a round id rather than a league id.
@@ -146,32 +264,9 @@ export async function resolveRound(roundId: string): Promise<ResolvedRound> {
   const instant = now()
   const userId = await getSessionUserId()
   if (!userId) return { ok: false, response: unauthorized() }
-  if (!isUuid(roundId)) return { ok: false, response: notFound() }
 
-  const db: Db = getDb()
-  const found = await getRoundWithLeague(db, roundId)
-  if (!found) return { ok: false, response: notFound() }
+  const context = await readRoundForMember(roundId, userId, instant)
+  if (!context) return { ok: false, response: notFound() }
 
-  const league = await getLeagueForMember(db, found.leagueId, userId)
-  if (!league) return { ok: false, response: notFound() }
-
-  const state = {
-    status: found.round.status,
-    prompt: found.round.prompt,
-    timeZone: league.timeZone,
-    times: found.round,
-    submittedAt: await getSubmissionTimes(db, found.round.id),
-  }
-
-  return {
-    ok: true,
-    context: {
-      userId,
-      league,
-      actorIsCommissioner: league.myRole === 'commissioner',
-      round: found.round,
-      phase: roundPhase(state, instant),
-      schedule: effectiveDeadlines(state, instant),
-    },
-  }
+  return { ok: true, context: { ...context, userId } }
 }

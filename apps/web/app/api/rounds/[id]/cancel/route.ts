@@ -51,5 +51,5 @@ export async function POST(_request: Request, context: Context): Promise<Respons
     throw new Error('the round was cancelled but its replacement could not be read back')
   }
 
-  return ok({ round: serialiseCurrentRound(after.context.current) })
+  return ok({ round: serialiseCurrentRound(after.context.current, after.context.mySubmission) })
 }

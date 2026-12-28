@@ -38,12 +38,24 @@ const planning: RoundPlanConfig = {
 }
 
 /**
- * The five timestamps for a round opening at `opensAt`, from the duration template.
+ * The five timestamps a round is created with.
  *
- * Only the submission deadline is generated from the deadline *hour*; the other two are
- * whole local days on from it, and therefore already at that hour. All three are added
- * in the league's calendar, so a round spanning a DST change keeps its 20:00 and shifts
- * by an absolute hour instead.
+ * Two different kinds of value, which is the thing to hold on to. The submission
+ * deadline is a **prediction**: three local days on, at the deadline hour, and it is
+ * what the round is actually waiting for. The two voting timestamps are a **floor** --
+ * `effectiveDeadlines` takes `max(stored, derived)` at every link, so whatever is
+ * written here can only ever push a deadline later, never bring one forward.
+ *
+ * So they are written at the earliest instant they could ever legitimately fall: 21 and
+ * 25 local days past `opensAt`, which is where they would land if every member
+ * submitted the moment the round opened. The duration template's own prediction --
+ * `submissionClosesAt + 21` -- would be *above* the chain of any round that closed
+ * early, and a floor that high would silently cancel SPEC.md § "A phase ends when its
+ * work is done" for every league that keeps up. A floor should hold a deadline open
+ * only because somebody decided to; a template is not a decision.
+ *
+ * All of it is added in the league's calendar, so a round spanning a DST change keeps
+ * its 20:00 and shifts by an absolute hour instead.
  *
  * `originalSubmissionDeadline` is a copy, not a second calculation: it anchors the
  * 30-day backstop, and the two drifting apart would move when a round expires.
@@ -59,7 +71,7 @@ export function planRound(
     timeZone,
     config.deadlineHourLocal,
   )
-  const votingOpensAt = addLocalDays(submissionClosesAt, config.watchingDays, timeZone)
+  const votingOpensAt = addLocalDays(opensAt, config.watchingDays, timeZone)
   const votingClosesAt = addLocalDays(votingOpensAt, config.votingDays, timeZone)
 
   return {

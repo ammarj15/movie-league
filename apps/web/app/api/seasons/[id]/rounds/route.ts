@@ -65,6 +65,10 @@ export async function POST(request: Request, context: Context): Promise<Response
       timeZone: league.timeZone,
       times: round,
       submittedAt: [],
+      // A round that was created a line ago. Nobody has submitted to it, and the
+      // roster size is the league's -- which is what the early close will compare
+      // against once it does start taking films.
+      activeMembers: league.memberCount,
     }
 
     return created({
@@ -73,6 +77,11 @@ export async function POST(request: Request, context: Context): Promise<Response
         roundPhase(state, now()),
         effectiveDeadlines(state, now()),
         league.timeZone,
+        {
+          submissionCount: 0,
+          activeMembers: league.memberCount,
+          mySubmission: null,
+        },
       ),
     })
   } catch (error) {

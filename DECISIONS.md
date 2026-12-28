@@ -611,9 +611,12 @@ lands past the gap by exactly its width. On a fall-back repeat, take the earlier
 **Why:** a deadline must never move *earlier* — that is the one direction SPEC.md forbids
 everywhere else — so a gap shifts forward. An ambiguity resolves to the earlier instant for the
 mirror-image reason: the later one would hand out a free extra hour by accident of the calendar.
-**Cost:** neither can currently happen, because no zone transitions at 20:00. They are
-implemented and tested anyway: this is a general conversion, and the zone database changes by
-political decision rather than by rule.
+**Cost:** none, and the reason has changed. Through M4 this read "neither can currently
+happen, because no zone transitions at 20:00" — true while every deadline was generated at the
+deadline hour. **M5 made both branches reachable.** A round that closes early anchors its
+cascade on the instant the last member submitted, which is an arbitrary wall-clock time, so
+`addLocalDays` can now land on a gap or a repeat for real. The branches were implemented and
+tested before anything could reach them, which is the only reason that change was free.
 
 ### Extension increments are stepped, not divided
 **Chosen:** find `k` by stepping `original + k × increment` until it passes `t`.
@@ -695,6 +698,81 @@ this undermining the monotonicity the extension rules depend on.
 `(prompt presence, deadlines, submissions, now)`. Ballots and the active roster size join them.
 Both are rows the database already holds, so the phase stays pure and derived, and a missed
 scheduler run still changes nothing.
+
+### The stored voting deadlines are a floor, not a prediction
+**Chosen:** `planRound` writes `voting_opens_at` and `voting_closes_at` at the **earliest
+instant each could ever fall** — 21 and 25 local days past `opens_at` — rather than at the
+duration template's prediction of `submission_closes_at + 21`.
+**Alternatives:** keep the prediction and detect a manual extension by comparing against a
+recomputed template; make the two columns nullable, with NULL meaning "no human has touched
+this"; drop the early close's effect on the downstream chain and let it only move the phase.
+**Why:** the two columns are a floor — `effectiveDeadlines` takes `max(stored, derived)` at
+every link — and a floor written at the prediction sits **above** the chain of any round that
+closes early. A league of five who all submit on the first evening would start watching that
+evening, as SPEC.md promises, and then wait out the original voting date anyway. The max()
+would quietly cancel "A phase ends when its work is done" for exactly the leagues it exists to
+reward. Written at the true minimum, the only thing that can ever push one of these columns
+above the cascade is a commissioner extending it by hand, which is precisely what a floor is
+for. No detection, no heuristic, no special case in the derivation.
+
+The template-comparison alternative was tried first and discarded: a commissioner extending a
+stuck `watching` round to a date *below* the old template would have been silently ignored —
+the exact "appearing to accept it" SPEC.md forbids — and the test for "is this value a human's
+decision" would have had no stable answer.
+**Cost:** `rounds.voting_opens_at` read straight out of the database is no longer the date
+voting will open, and is at whatever hour the round opened rather than at 20:00. That is what a
+floor is, and SPEC.md already described these columns that way; the UI has always rendered the
+*effective* chain, so nobody sees the stored value.
+**The constraint this puts on M9:** nothing may ever persist a value into `voting_opens_at` or
+`voting_closes_at`. A tick writing the deadline chain into either would be indistinguishable
+from a commissioner's extension and would defeat the early close on that round. The tick
+persists the submission deadline and nothing else, which is what PLAN.md already says it does.
+
+### Search says "already played", never "already picked"
+**Chosen:** a search result carries an `alreadyPlayed` flag for a film the league has used in
+an earlier counting round, and carries nothing at all about the round being submitted to.
+**Alternatives:** flag both, so a member never clicks a film they cannot have; flag neither.
+**Why:** the two facts are not alike. What the league has played is in finished rounds every
+member can already read. What is in *this* round is the hidden lineup, and SPEC.md § Visibility
+rule 2 makes hiding it a security property, not a nicety — the simulation put a player who can
+identify the leader's film and rank it last at 36.1% title odds against 29.4%. A flag on a
+search result turns that into a typing exercise: search, read the flags, repeat. The duplicate
+is refused at submit time instead, one film at a time, which SPEC.md requires anyway and which
+costs an attacker a round trip per guess.
+**Cost:** a member can click a film that is already in the round and be told no. One wasted
+click, against an attack the whole visibility design exists to prevent.
+
+### The overlap warning is a refusal the client clicks through
+**Chosen:** `PUT /api/rounds/:id/submission` refuses an unacknowledged overlap with 409
+`overlap_warning`, carrying the overlaps and writing nothing. The same call with
+`acknowledgeOverlap: true` goes through and returns the overlaps alongside the submission.
+**Alternatives:** write the pick and return the warnings with a 200, as SPEC.md's API outline
+("returns overlap warnings") could be read to mean; a separate preview endpoint.
+**Why:** SPEC.md § Submit calls it "click-through, not blocking", and a click-through that has
+already happened is not one. A 200 with warnings attached is a warning nobody reads, and
+backing out would mean a second request to undo a write. Refusing first means the member sees
+the overlap *before* anything changes, and declining leaves the round untouched.
+**Why the rule lives in core:** `decideSubmission` returns `overlap_unacknowledged` as a
+refusal alongside the two real blocks, so the acknowledgement is tested against them —
+including the test that acknowledging never buys past a duplicate or a replay. As an `if` in a
+route handler it is one `&&` away from becoming a fourth block, and a route is not where that
+would be noticed.
+
+### Two independent checks that the TMDB key cannot reach a browser
+**Chosen:** a vitest test that walks the source and fails if any `'use client'` module imports
+a server-only module, plus a CI step that runs a real production build and greps `.next/static`
+for every secret's **value**.
+**Alternatives:** the build grep alone; the source test alone; trusting the `NEXT_PUBLIC_`
+convention.
+**Why:** they fail at different times and catch different mistakes. The source test fails the
+moment somebody writes the import, which is when it is cheap to fix, and it pins the token to
+exactly one reader. The build grep is the only thing that can catch a leak the source test
+cannot imagine — a `NEXT_PUBLIC_` variable holding a secret, or a bundler inlining something
+nobody expected. The build cannot live in `pnpm verify`, because the suite does not build, and
+a test that skipped itself when `.next` was absent would be green in CI for the one reason that
+matters.
+**Cost:** one extra CI step and a production build on every PR.
+
 
 ## Things we got wrong
 
@@ -911,3 +989,73 @@ append; both append tests asserted only the row that came back.
 **The rule:** when one function serves two callers whose shapes happen to agree, the agreement
 is a coincidence until something tests the case where they differ. "Highest index" and "the one
 being played" are the same number right up to the moment they are not.
+
+### Wrote a bundle check that searched for its own placeholders
+**What happened:** `scripts/check-client-bundle.mjs` built the app and grepped `.next/static`
+for each secret's value — taking the values from `process.env`, and falling back to a
+placeholder when a variable was unset. Run locally, `process.env` held none of them, so it
+searched for its placeholders; `next build`, meanwhile, loads `.env.local` by itself and
+inlined the **real** values. The check reported "none present" against a bundle containing the
+TMDB token.
+**How it was caught:** by planting a leak before trusting the check. A throwaway client
+component rendering `process.env.NEXT_PUBLIC_LEAK_PROBE`, built with the probe set to the real
+token, walked straight past it. The script now reads `.env.local` the same way Next does, and
+fails the planted leak.
+**The rule:** a check that can only fail is worth nothing until it has actually failed. Prove
+the alarm works by setting off the alarm — the same discipline M0 used for CI, where a broken
+type, a lint error and a failing test each got a throwaway commit. It is worth more here than
+anywhere: a security check that quietly passes is indistinguishable from a secure system right
+up to the moment it is not.
+
+### Put the click-through warning below twenty search results
+**What happened:** the overlap warning and the error message rendered after the results list.
+TMDB returns twenty results, so a member who picked the first one saw the page do nothing, and
+the thing it was waiting for was a screen and a half further down.
+**How it was caught:** driving the real UI. Every test passed — the API returned exactly the
+right 409 with exactly the right overlaps — because a test reads a response and a person reads
+a screen.
+**The rule:** this is the third bug of this shape, after M1's "you are the member" and M4's
+commissioner buttons that could not work. The general form is *the API is right and the page is
+a lie*, and no API test can see it. The answer to an action belongs where the action was, not
+where the DOM happens to put it.
+
+### Printed "set 20:00" beside a deadline that was not at 20:00
+**What happened:** the round panel annotates every deadline with "· set 20:00 <league zone>",
+which is true of every deadline the duration template generates. A round that closes early
+measures its chain from the moment the last member submitted, so the live run produced "Voting
+opens Sun, Jan 17, 7:39 PM · set 20:00 America/New York".
+**How it was caught:** the same live run, one screen after the early close was proved to work.
+The feature was right; the sentence next to it was left over from the world before the feature.
+**The rule:** a constant in the copy is an assertion about the data, and adding a code path
+that breaks it does not update the copy. `isAtDeadlineHour` asks the calendar instead, so the
+note can only appear when it is true. Worth checking every other hardcoded fact in the UI when
+a new path reaches it.
+
+### Planned an appended round from a column whose meaning had just changed
+**What happened:** `chainEnd` read the previous round's stored `voting_closes_at` to decide
+when an appended round opens. That was exact until M5 made the column a floor at
+`opens_at` + 25 local days, three days before a healthy round's effective close at +28 — so
+"add a round to the season" opened round 2 while round 1 was still voting, against a SPEC whose
+first sentence about rounds is that they never overlap.
+**How it was caught:** the pre-review subagent. The test that covered this asserted
+`added.opensAt === roundOne.votingClosesAt` — the very column whose meaning changed — so it
+passed on both sides of the regression, and one web test had been running every already-played
+case against two simultaneously open rounds without noticing.
+**The rule:** changing what a column *means* is a change to every reader of it, and a test that
+compares two values from the same side of the change cannot see it. The test now asserts round
+1's **phase** at the instant round 2 opens, which is what SPEC actually says — a property, not
+a coincidence between two numbers. When a stored value stops being the thing it was named
+after, grep for its readers before trusting the suite.
+
+### Guarded the round's three-film minimum with a check and then a bare delete
+**What happened:** `DELETE /api/rounds/:id/submission` checked `canWithdrawSubmission` against
+a count read earlier in the request, then issued an unguarded `DELETE`. A third film committing
+between the two dropped a round that had just reached three — and, in a league of three, had
+already early-closed into `watching` with the lineup revealed — back to two films and back into
+`submitting`.
+**How it was caught:** the pre-review subagent, by noticing that every *other* guarded write in
+`packages/db` takes a row lock and this one did not.
+**The rule:** "the route checks it first" is a better error message, never an invariant. If a
+rule is what makes something else monotone — and SPEC.md names this one as one of three facts
+that make the early close as stable as a stored timestamp — the database has to hold it, in the
+same transaction as the write it guards.

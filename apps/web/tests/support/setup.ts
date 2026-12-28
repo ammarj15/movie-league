@@ -10,6 +10,14 @@
 
 import { vi } from 'vitest'
 
+/**
+ * The TMDB token is NOT a seam -- the proxy is the thing under test, and the tests stub
+ * `fetch` so the real client builds the URL and sets the header. What it needs is a
+ * value to put there, and a recognisable one, so a test can assert it never appears in
+ * anything we send back.
+ */
+process.env.TMDB_READ_ACCESS_TOKEN = 'test-tmdb-token'
+
 vi.mock('@/lib/db', async () => {
   const { state } = await import('./state')
   return { getDb: () => state.db }

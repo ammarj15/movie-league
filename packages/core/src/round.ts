@@ -2,7 +2,8 @@
  * What phase a round is in, and when its deadlines actually fall.
  *
  * SPEC.md § "Phase is derived, not stored": a round's phase is a pure function of
- * `(prompt presence, stored deadlines, submissions ordered by created_at, now)`. There
+ * `(prompt presence, stored deadlines, submissions ordered by created_at, active roster
+ * size, now)`. There
  * is no scheduler in this file and there does not need to be one. That is the guarantee
  * the whole design exists to buy -- *a missed or delayed scheduler run never changes any
  * member's score, deadline or phase; it delays email, nothing else.*
@@ -40,6 +41,13 @@ export type RoundPhase =
  * **floor** -- every effective deadline is `max(stored, derived)`, so a stored value can
  * only ever push a deadline later. That is how a commissioner's manual extension
  * survives the cascade, and why a lagging tick can never shorten anyone's window.
+ *
+ * A floor has to be a real floor, which is what `planRound` writes: the two voting
+ * timestamps are created at the earliest instant they could ever fall, not at the
+ * instant the duration template predicts. Written as the prediction instead, they would
+ * sit above the chain of any round that closed early and silently cancel SPEC.md
+ * § "A phase ends when its work is done" -- the template is not a decision anybody
+ * made, and only a decision should be able to hold a deadline open.
  */
 export interface RoundTimes {
   readonly opensAt: Date
@@ -59,13 +67,41 @@ export interface RoundState {
   readonly times: RoundTimes
   /**
    * When each submission arrived, ascending. **Timestamps, not a count** -- the
-   * extension rule needs to know *when* the third film landed, not merely that it has.
+   * extension rule needs to know *when* the third film landed, not merely that it has,
+   * and the early close needs to know when the *last* one did.
    */
   readonly submittedAt: readonly Date[]
+  /**
+   * How many members the round is waiting for: `league_members` with status 'active'.
+   *
+   * An input to the phase because a phase can end early -- SPEC.md § "A phase ends when
+   * its work is done". It is a row the database already holds, so the function stays
+   * pure and nothing here is a scheduler's decision. The roster is locked for the
+   * duration of a season, so this cannot move under a live round.
+   */
+  readonly activeMembers: number
 }
 
 export interface RoundSchedule {
+  /**
+   * The submission **deadline**: `max(stored, auto-extended)`. Only ever moves later.
+   * This is the backstop, not the moment submissions actually stopped being taken.
+   */
   readonly submissionCloses: Date
+  /**
+   * When every active member had submitted, if they all have and they did it before
+   * the deadline. Null otherwise. SPEC.md § "A phase ends when its work is done".
+   */
+  readonly closedEarlyAt: Date | null
+  /**
+   * When `submitting` actually ended: `min(submissionCloses, closedEarlyAt)`.
+   *
+   * **The one min() in a document full of max().** A *deadline* still only ever moves
+   * later; what ends early is the *phase*, because its condition is met. The whole
+   * downstream chain is measured from here, so watching keeps its full window and the
+   * round simply finishes sooner.
+   */
+  readonly submissionsClosedAt: Date
   readonly votingOpens: Date
   readonly votingCloses: Date
   /** 30 local days past the original deadline. Caps the automatic extension only. */
@@ -159,22 +195,60 @@ export function effectiveDeadlines(
   // template would silently discard it.
   const submissionCloses = latest(times.submissionClosesAt, derived)
 
+  // Everyone in, and in before the deadline. `submittedAt` holds one entry per member
+  // -- a submission is unique per (round, member) -- so the Nth is the moment the last
+  // of N active members picked.
+  //
+  // The three-film minimum is checked as well as the roster, deliberately. A league
+  // cannot start a season with two members and cannot lose one mid-season, so the two
+  // conditions agree; if they ever stopped agreeing, "everybody has submitted" must
+  // not become a way to run the two-film round the minimum exists to prevent.
+  const everyoneIn =
+    state.activeMembers >= config.minSubmissionsPerRound &&
+    state.submittedAt.length >= state.activeMembers
+      ? state.submittedAt[state.activeMembers - 1]
+      : undefined
+  const closedEarlyAt =
+    everyoneIn !== undefined && everyoneIn.getTime() < submissionCloses.getTime()
+      ? everyoneIn
+      : null
+  const submissionsClosedAt = closedEarlyAt ?? submissionCloses
+
   // The index counts AUTOMATIC extensions, and only those that still matter. Once the
   // commissioner's own deadline is governing, the automatic ones have been overtaken
   // and reporting ten of them would have M9 mail the league about ten extensions that
   // never happened -- SPEC.md § Data model makes this the `occurrence` key for
   // `round_extended`, and a manual extension has its own kind, `deadline_extended`.
   const announced = derived.getTime() >= times.submissionClosesAt.getTime() ? extensionIndex : 0
+  // Measured from when submissions ACTUALLY closed, not from the deadline. That is
+  // what "the whole chain moves in with it" means: a league of five who all submit on
+  // the first evening starts watching that evening and finishes the round sooner,
+  // with nobody's 21 days shortened to pay for it.
+  //
+  // The stored columns are still a floor, and they still hold: `planRound` writes them
+  // at the earliest instant they could ever fall -- 21 and 25 local days past
+  // `opens_at`, which is what they would be if every member submitted the moment the
+  // round opened -- so the only thing that can put one ABOVE the cascade is a
+  // commissioner extending it by hand. A floor that was the *template* instead would
+  // sit above every early close and silently cancel this entire rule.
   const votingOpens = latest(
     times.votingOpensAt,
-    addLocalDays(submissionCloses, config.watchingDays, timeZone),
+    addLocalDays(submissionsClosedAt, config.watchingDays, timeZone),
   )
   const votingCloses = latest(
     times.votingClosesAt,
     addLocalDays(votingOpens, config.votingDays, timeZone),
   )
 
-  return { submissionCloses, votingOpens, votingCloses, backstop, extensionIndex: announced }
+  return {
+    submissionCloses,
+    closedEarlyAt,
+    submissionsClosedAt,
+    votingOpens,
+    votingCloses,
+    backstop,
+    extensionIndex: announced,
+  }
 }
 
 /**
@@ -209,7 +283,9 @@ export function roundPhase(
   const third = state.submittedAt[config.minSubmissionsPerRound - 1]
   const viable = third !== undefined && third.getTime() <= schedule.submissionCloses.getTime()
 
-  if (now.getTime() < schedule.submissionCloses.getTime()) return 'submitting'
+  // The ACTUAL close, which is the deadline unless every active member got there
+  // first. A round only ever leaves `submitting` earlier for this reason, never later.
+  if (now.getTime() < schedule.submissionsClosedAt.getTime()) return 'submitting'
 
   // Past the effective close with fewer than three films, the round is over: the
   // extension has run out of road at the backstop, or the commissioner's own later

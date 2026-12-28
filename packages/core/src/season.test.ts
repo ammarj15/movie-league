@@ -1,20 +1,42 @@
 import { describe, expect, it } from 'vitest'
 import { mutableClock } from './clock'
 import { LeagueError } from './league'
-import { roundPhase, type RoundPhase, type RoundState, type RoundTimes } from './round'
+import {
+  effectiveDeadlines,
+  roundPhase,
+  type RoundPhase,
+  type RoundSchedule,
+  type RoundState,
+  type RoundTimes,
+} from './round'
 import { canAppendRound, planRound, validateSeasonSettings } from './season'
 import { toWallTime } from './time'
 
 const ny = 'America/New_York'
 
 describe('planning a round from the duration template', () => {
-  it('generates the five timestamps at the league-local deadline hour', () => {
+  it('generates the deadline it is waiting for at the league-local deadline hour', () => {
     const times = planRound(new Date('2027-01-04T15:00:00Z'), ny)
 
     expect(times.opensAt.toISOString()).toBe('2027-01-04T15:00:00.000Z')
+    // Three local days on, at 20:00 in New York.
     expect(times.submissionClosesAt.toISOString()).toBe('2027-01-08T01:00:00.000Z')
-    expect(times.votingOpensAt.toISOString()).toBe('2027-01-29T01:00:00.000Z')
-    expect(times.votingClosesAt.toISOString()).toBe('2027-02-02T01:00:00.000Z')
+  })
+
+  it('writes the two voting timestamps as a floor, not as a prediction', () => {
+    // They are the EARLIEST those deadlines could ever fall -- 21 and 25 local days
+    // past `opens_at`, where they would land if every member submitted the instant
+    // the round opened. `effectiveDeadlines` takes max(stored, derived), so a value
+    // written here can only ever hold a deadline open. Writing the template's own
+    // prediction instead would hold every round open past its early close, cancelling
+    // SPEC.md § "A phase ends when its work is done" for any league that keeps up.
+    const times = planRound(new Date('2027-01-04T15:00:00Z'), ny)
+
+    expect(times.votingOpensAt.toISOString()).toBe('2027-01-25T15:00:00.000Z')
+    expect(times.votingClosesAt.toISOString()).toBe('2027-01-29T15:00:00.000Z')
+    expect(times.votingOpensAt.getTime()).toBeLessThan(
+      new Date('2027-01-29T01:00:00.000Z').getTime(),
+    )
   })
 
   it('anchors the backstop by copying the submission deadline', () => {
@@ -26,9 +48,30 @@ describe('planning a round from the duration template', () => {
     )
   })
 
-  it('puts every deadline at 20:00 in the league time zone', () => {
+  it('puts the submission deadline at 20:00 in the league time zone', () => {
     const times = planRound(new Date('2027-07-04T15:00:00Z'), ny)
-    for (const deadline of [times.submissionClosesAt, times.votingOpensAt, times.votingClosesAt]) {
+    expect(toWallTime(times.submissionClosesAt, ny)).toMatchObject({
+      hour: 20,
+      minute: 0,
+      second: 0,
+    })
+  })
+
+  it('puts every deadline a member is ever shown at 20:00, floors included', () => {
+    // The floors are at whatever hour the round opened, which is the point of them;
+    // what a member reads is the EFFECTIVE chain, and that is generated from the
+    // submission deadline and therefore always at the deadline hour.
+    const times = planRound(new Date('2027-07-04T15:00:00Z'), ny)
+    const schedule = effectiveDeadlines(
+      { status: 'active', prompt: 'p', timeZone: ny, times, submittedAt: [], activeMembers: 5 },
+      times.opensAt,
+    )
+
+    for (const deadline of [
+      schedule.submissionCloses,
+      schedule.votingOpens,
+      schedule.votingCloses,
+    ]) {
       expect(toWallTime(deadline, ny)).toMatchObject({ hour: 20, minute: 0, second: 0 })
     }
   })
@@ -96,6 +139,11 @@ describe('a six-round season, driven by a fake clock', () => {
     times,
     // Three films, all in on the day the round opened.
     submittedAt: [0, 1, 2].map((n) => new Date(times.opensAt.getTime() + (n + 1) * 3_600_000)),
+    // Five active members, so three films is a round still waiting on two people.
+    // This test is about the calendar -- chaining six rounds across a DST boundary --
+    // and a league that closed early would never reach the deadlines being asserted.
+    // The early close has its own tests in round.test.ts.
+    activeMembers: 5,
   })
 
   it('walks scheduled -> submitting -> watching -> voting -> awaiting, six times', () => {
@@ -103,6 +151,7 @@ describe('a six-round season, driven by a fake clock', () => {
     const walked: RoundPhase[] = []
     let opensAt = new Date('2027-01-04T15:00:00Z')
     const plans: RoundTimes[] = []
+    const schedules: RoundSchedule[] = []
 
     // Only round 1 is ever observed before it opens. Every later round opens at the
     // instant its predecessor's voting closed -- chained, never overlapping -- so
@@ -113,18 +162,24 @@ describe('a six-round season, driven by a fake clock', () => {
       const times = planRound(opensAt, ny)
       plans.push(times)
       const state = filled(times)
+      // The EFFECTIVE chain, which is what a member is shown and what the round
+      // actually runs on. The stored voting timestamps are floors -- the earliest
+      // those deadlines could fall -- and walking those would be asserting against a
+      // schedule nobody ever sees.
+      const schedule = effectiveDeadlines(state, times.opensAt)
+      schedules.push(schedule)
 
       for (const boundary of [
         times.opensAt,
-        times.submissionClosesAt,
-        times.votingOpensAt,
-        times.votingClosesAt,
+        schedule.submissionCloses,
+        schedule.votingOpens,
+        schedule.votingCloses,
       ]) {
         clock.set(boundary)
         walked.push(roundPhase(state, clock.now()))
       }
 
-      opensAt = times.votingClosesAt
+      opensAt = schedule.votingCloses
     }
 
     expect(walked).toEqual(
@@ -138,15 +193,15 @@ describe('a six-round season, driven by a fake clock', () => {
 
     // Round N+1 opens the moment round N's voting closes: chained, never overlapping.
     expect(plans.slice(1).map((times) => times.opensAt.toISOString())).toEqual(
-      plans.slice(0, -1).map((times) => times.votingClosesAt.toISOString()),
+      schedules.slice(0, -1).map((schedule) => schedule.votingCloses.toISOString()),
     )
 
     // Every deadline in the whole season sits at 20:00 league-local, DST or not.
-    for (const times of plans) {
+    for (const schedule of schedules) {
       for (const deadline of [
-        times.submissionClosesAt,
-        times.votingOpensAt,
-        times.votingClosesAt,
+        schedule.submissionCloses,
+        schedule.votingOpens,
+        schedule.votingCloses,
       ]) {
         expect(toWallTime(deadline, ny).hour).toBe(20)
       }
@@ -154,8 +209,9 @@ describe('a six-round season, driven by a fake clock', () => {
 
     // The DST proof: round 3 watches across spring forward and loses an absolute
     // hour; every other round's watching window is a flat 504.
-    const watchingHours = plans.map(
-      (times) => (times.votingOpensAt.getTime() - times.submissionClosesAt.getTime()) / 3_600_000,
+    const watchingHours = schedules.map(
+      (schedule) =>
+        (schedule.votingOpens.getTime() - schedule.submissionCloses.getTime()) / 3_600_000,
     )
     expect(watchingHours).toEqual([504, 504, 503, 504, 504, 504])
   })

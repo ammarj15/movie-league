@@ -24,8 +24,8 @@ export async function GET(_request: Request, context: Context): Promise<Response
   const resolved = await resolveRound(id)
   if (!resolved.ok) return resolved.response
 
-  const { round, phase, schedule, league } = resolved.context
-  return ok({ round: serialiseRound(round, phase, schedule, league.timeZone) })
+  const { round, phase, schedule, league, viewer } = resolved.context
+  return ok({ round: serialiseRound(round, phase, schedule, league.timeZone, viewer) })
 }
 
 /**
@@ -154,6 +154,7 @@ async function reread(roundId: string, timeZone: string): Promise<Response> {
       after.context.phase,
       after.context.schedule,
       timeZone,
+      after.context.viewer,
     ),
   })
 }

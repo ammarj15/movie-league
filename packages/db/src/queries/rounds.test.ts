@@ -12,8 +12,9 @@ import { mutableClock, toWallTime } from '@movie-league/core'
 import { createTestDb, type TestDb } from '../testing/pglite'
 import { profiles, rounds, seasons, type RoundRow } from '../schema'
 import { createLeague } from './leagues'
-import { joinLeague } from './roster'
+import { joinLeague, kickMember } from './roster'
 import { startSeason } from './seasons'
+import { cacheFilm, putSubmission } from './submissions'
 import {
   appendRound,
   cancelRound,
@@ -37,6 +38,43 @@ const opensAt = new Date('2027-01-04T15:00:00Z')
 
 /** 30 local days past round 1's deadline of 2027-01-07 20:00 local. */
 const backstop = new Date('2027-02-07T01:00:00Z')
+
+const at = (iso: string) => new Date(iso)
+
+/** The three films the early-close tests put in a round. Only the ids matter here. */
+const catalogue = [
+  { tmdbId: 949, title: 'Heat', director: 'Michael Mann', leadActor: 'Al Pacino' },
+  {
+    tmdbId: 238,
+    title: 'The Godfather',
+    director: 'Francis Ford Coppola',
+    leadActor: 'Marlon Brando',
+  },
+  { tmdbId: 7968, title: 'Ronin', director: 'John Frankenheimer', leadActor: 'Robert De Niro' },
+]
+
+/** One member's pick, cached film and all, at a given instant. */
+const pick = async (userId: string, tmdbId: number, iso: string) => {
+  const film = catalogue.find((entry) => entry.tmdbId === tmdbId)
+  if (!film) throw new Error(`no fixture for ${tmdbId}`)
+
+  await cacheFilm(
+    harness.db,
+    {
+      ...film,
+      releaseYear: 1995,
+      runtime: 170,
+      overview: 'A fixture.',
+      posterPath: null,
+      backdropPath: null,
+      collectionId: null,
+      collectionName: null,
+      trailerKey: null,
+    },
+    at(iso),
+  )
+  await putSubmission(harness.db, { roundId: roundOne.id, userId, tmdbId, now: at(iso) })
+}
 
 beforeEach(async () => {
   harness = await createTestDb()
@@ -70,11 +108,20 @@ afterEach(async () => {
   await harness.close()
 })
 
-describe('the submission seam', () => {
-  it('is empty until M5 creates the submissions table', async () => {
-    // Stated as a test rather than only a comment, so the milestone that fills it in
-    // has something that fails when it forgets this file.
+describe('the submission times the phase function reads', () => {
+  // This replaces M4's placeholder, which asserted the seam returned [] and said in a
+  // comment that M5 would have to come back here. It has.
+  it('is empty for a round nobody has submitted to', async () => {
     expect(await getSubmissionTimes(harness.db, roundOne.id)).toEqual([])
+  })
+
+  it('is every submission in the order it arrived', async () => {
+    await pick(id(1), 949, '2027-01-05T12:00:00Z')
+    await pick(id(2), 238, '2027-01-05T09:00:00Z')
+
+    expect((await getSubmissionTimes(harness.db, roundOne.id)).map((d) => d.toISOString())).toEqual(
+      ['2027-01-05T09:00:00.000Z', '2027-01-05T12:00:00.000Z'],
+    )
   })
 })
 
@@ -100,11 +147,55 @@ describe('resolveCurrentRound', () => {
     clock.set(opensAt)
     expect(await phaseNow()).toBe('submitting')
 
-    // With no submissions table there is no way to reach three films, so the round
-    // runs to the backstop rather than to `watching`. That is the truth about a
-    // league at this milestone, not a gap in the test.
+    // An empty round keeps extending rather than running thin, exactly as before.
     clock.set(new Date('2027-01-20T00:00:00Z'))
     expect(await phaseNow()).toBe('submitting')
+  })
+
+  it('closes the round as soon as every active member has submitted', async () => {
+    // The seam M4 left returning [] now answers, and this is what it buys: a league
+    // of three that keeps up starts watching on the first evening. No tick has run.
+    await pick(id(1), 949, '2027-01-05T12:00:00Z')
+    await pick(id(2), 238, '2027-01-05T13:00:00Z')
+    expect(
+      (await resolveCurrentRound(harness.db, leagueId, at('2027-01-05T13:30:00Z')))?.phase,
+    ).toBe('submitting')
+
+    await pick(id(3), 7968, '2027-01-05T14:00:00Z')
+    const current = await resolveCurrentRound(harness.db, leagueId, at('2027-01-05T14:00:00Z'))
+
+    expect(current?.phase).toBe('watching')
+    expect(current?.schedule.submissionsClosedAt.toISOString()).toBe('2027-01-05T14:00:00.000Z')
+    // The deadline itself has not moved -- only the phase ended early.
+    expect(current?.schedule.submissionCloses.toISOString()).toBe(
+      roundOne.submissionClosesAt.toISOString(),
+    )
+  })
+
+  it('counts active members only, so a departed one cannot hold a round open', async () => {
+    // "Every active member", not every member who ever joined. A league of four waits;
+    // the same league with one departure closes on the same three films.
+    //
+    // The departure is written straight to the roster, because the API refuses a kick
+    // mid-season and this is not a state the running app can reach -- roster.test.ts
+    // owns that rule. What is being proved is narrower and still worth proving: the
+    // roster size the phase function reads filters on `status = 'active'`. The retro-
+    // active close it produces (the round derives as having closed at 14:00, an hour
+    // ago) is an artefact of the shortcut, not a behaviour anybody can trigger.
+    await harness.db.insert(profiles).values({ id: id(4), displayName: 'Member 4' })
+    await joinLeague(harness.db, { leagueId, userId: id(4) })
+
+    await pick(id(1), 949, '2027-01-05T12:00:00Z')
+    await pick(id(2), 238, '2027-01-05T13:00:00Z')
+    await pick(id(3), 7968, '2027-01-05T14:00:00Z')
+    expect(
+      (await resolveCurrentRound(harness.db, leagueId, at('2027-01-05T14:00:00Z')))?.phase,
+    ).toBe('submitting')
+
+    await kickMember(harness.db, { leagueId, userId: id(4) })
+    expect(
+      (await resolveCurrentRound(harness.db, leagueId, at('2027-01-05T15:00:00Z')))?.phase,
+    ).toBe('watching')
   })
 
   it('reports the effective deadlines, not merely the stored ones', async () => {
@@ -296,9 +387,35 @@ describe('appendRound', () => {
       now: opensAt,
     })
 
-    expect(added.opensAt.toISOString()).toBe(roundOne.votingClosesAt.toISOString())
-    expect(added.submissionClosesAt.getTime()).toBeGreaterThan(roundOne.votingClosesAt.getTime())
+    expect(added.opensAt.getTime()).toBeGreaterThan(roundOne.votingClosesAt.getTime())
+    expect(added.submissionClosesAt.getTime()).toBeGreaterThan(added.opensAt.getTime())
     expect(toWallTime(added.submissionClosesAt, timeZone).hour).toBe(20)
+  })
+
+  it('opens the appended round only once the one before it has finished', async () => {
+    // SPEC.md § Round lifecycle opens with "Rounds are chained and never overlap… A
+    // league has at most one active round at any time."
+    //
+    // This asserts the PHASE of round 1 at the instant round 2 opens, and not the
+    // column it was planned from. The version that compared against
+    // `roundOne.votingClosesAt` passed on both sides of a real regression: when M5 made
+    // the stored voting timestamps a floor rather than a prediction, that column moved
+    // three days earlier than the round's effective close, and the appended round
+    // started taking films while round 1 was still voting.
+    await pick(id(1), 949, '2027-01-05T12:00:00Z')
+    await pick(id(2), 238, '2027-01-05T13:00:00Z')
+    await pick(id(3), 7968, '2027-01-05T14:00:00Z')
+
+    const added = await appendRound(harness.db, seasonId, {
+      prompt: 'best sequel',
+      now: opensAt,
+    })
+
+    // Round 1 closed early, so its chain is measured from the third film. Round 2 must
+    // still not open before that chain runs out.
+    const current = await resolveCurrentRound(harness.db, leagueId, added.opensAt)
+    expect(current?.round.id).toBe(roundOne.id)
+    expect(current?.phase).toBe('awaiting_finalisation')
   })
 
   it('refuses a season that does not exist', async () => {

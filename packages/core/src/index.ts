@@ -24,6 +24,7 @@ export {
   deadlineAfter,
   earliest,
   fromWallTime,
+  isAtDeadlineHour,
   latest,
   offsetMinutesAt,
   toWallTime,
@@ -86,6 +87,17 @@ export {
   type RoundTimes,
   type RoundTimingConfig,
 } from './round'
+export {
+  canWithdrawSubmission,
+  decideSubmission,
+  findOverlaps,
+  type FilmFacts,
+  type Overlap,
+  type OverlapKind,
+  type SubmissionDecision,
+  type SubmissionInput,
+  type SubmissionRefusal,
+} from './submission'
 export {
   canAppendRound,
   planRound,

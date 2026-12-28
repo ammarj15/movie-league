@@ -1,8 +1,9 @@
 'use client'
 
+import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { useState } from 'react'
-import { addLocalDays } from '@movie-league/core'
+import { addLocalDays, deadlineHourLocal, isAtDeadlineHour } from '@movie-league/core'
 import { patch, post } from '@/lib/client/api'
 
 export interface RoundView {
@@ -16,6 +17,9 @@ export interface RoundView {
   readonly votingClosesAt: string
   readonly expiresAt: string
   readonly extensionIndex: number
+  readonly submissionCount: number
+  readonly activeMembers: number
+  readonly hasMySubmission: boolean
 }
 
 /**
@@ -117,8 +121,29 @@ export function RoundPanel({
       {deadline && (
         <p className="text-sm opacity-70">
           {deadline.label} {formatLocal(round[deadline.field])}
-          <span className="opacity-60"> · set 20:00 {round.timeZone.replace(/_/gu, ' ')}</span>
+          <span className="opacity-60"> · {zoneNote(round[deadline.field], round.timeZone)}</span>
         </p>
+      )}
+
+      {round.phase === 'submitting' && (
+        <>
+          <p className="text-sm opacity-70">
+            {round.submissionCount} of {round.activeMembers} films in
+            {round.hasMySubmission ? ', yours among them.' : ', and yours is not one of them.'}
+          </p>
+          <Link
+            href={`/rounds/${round.id}`}
+            className="border-ink/20 flex min-h-12 items-center justify-center rounded-lg border px-4 text-base font-medium"
+          >
+            {round.hasMySubmission ? 'Change your film' : 'Pick your film'}
+          </Link>
+        </>
+      )}
+
+      {round.phase !== 'submitting' && round.phase !== 'scheduled' && (
+        <Link href={`/rounds/${round.id}`} className="text-sm underline underline-offset-4">
+          Open the round
+        </Link>
       )}
 
       {round.extensionIndex > 0 && round.phase === 'submitting' && (
@@ -202,6 +227,23 @@ export function RoundPanel({
       )}
     </section>
   )
+}
+
+/**
+ * The league's zone, and the deadline hour -- but only when the deadline is really at
+ * it.
+ *
+ * Deadlines generated from the duration template all land at 20:00 league-local, and
+ * saying so is what makes a time in the reader's own zone legible. A round that closed
+ * EARLY measures its chain from the moment the last member submitted, so voting opens
+ * at 19:36 or whenever that was, and the note becomes a lie. The live run for M5 found
+ * "Voting opens Sun, Jan 17, 7:36 PM · set 20:00 America/New York" on screen.
+ */
+const zoneNote = (iso: string, timeZone: string): string => {
+  const named = timeZone.replace(/_/gu, ' ')
+  return isAtDeadlineHour(new Date(iso), timeZone, deadlineHourLocal)
+    ? `set ${String(deadlineHourLocal).padStart(2, '0')}:00 ${named}`
+    : named
 }
 
 /** Which deadline is the live one, and how to describe it, for each phase. */
