@@ -98,6 +98,20 @@ export function RoundPanel({
   const addRound = () =>
     run(() => post(`/api/seasons/${seasonId}/rounds`, {}), 'Could not add a round.')
 
+  /**
+   * SPEC.md § Season lifecycle: ending a season early is allowed while the round is
+   * `scheduled`, `submitting` or `expired` -- that round is discarded -- and refused
+   * while it is `watching` or `voting`. The button is hidden rather than disabled in
+   * the two cases the API refuses: a control that cannot work is the lie M1 and M4
+   * both shipped, and the line below says what to do instead.
+   */
+  const endSeason = () =>
+    window.confirm(
+      'End the season now? Standings are published from the rounds that finished, and any round still open is discarded.',
+    ) && run(() => post(`/api/seasons/${seasonId}/end`, {}), 'Could not end the season.')
+
+  const canEndSeason = round.phase !== 'watching' && round.phase !== 'voting'
+
   const deadline = deadlineFor(round.phase)
 
   return (
@@ -217,6 +231,22 @@ export function RoundPanel({
           >
             Add a round to the season
           </button>
+
+          {canEndSeason ? (
+            <button
+              type="button"
+              onClick={endSeason}
+              disabled={busy}
+              className="border-ink/20 min-h-12 rounded-lg border px-4 text-base font-medium disabled:opacity-50"
+            >
+              End the season now
+            </button>
+          ) : (
+            <p className="text-xs opacity-60">
+              A season cannot be ended while a round is being watched or voted on. Wait for it to
+              finish, or give it another week.
+            </p>
+          )}
         </div>
       )}
 
