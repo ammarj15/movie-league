@@ -586,8 +586,11 @@ describe('the serialised round', () => {
     // An allowlist, so adding a field is a deliberate act with a diff attached. M5
     // added four, and the one to look at twice is `mySubmission` -- the CALLER's own
     // pick, never anybody else's. `submissionCount` and `activeMembers` are counts,
-    // which name nobody. There is still no `userId` anywhere in this shape, and
-    // SPEC.md § Visibility rule 2 says there must not be until the round finalises.
+    // which name nobody. M6 added `lineup`, which is null at this phase and is the
+    // one field that can ever carry another member's name -- only once the round has
+    // finalised, which `tests/api/watches.test.ts` asserts on the raw JSON from both
+    // sides. There is still no `userId` anywhere in this shape, and SPEC.md
+    // § Visibility rule 2 says there must not be until the round finalises.
     const round = await openRoundOne()
     asUser(grace)
 
@@ -598,6 +601,7 @@ describe('the serialised round', () => {
       'extensionIndex',
       'id',
       'index',
+      'lineup',
       'mySubmission',
       'opensAt',
       'phase',
