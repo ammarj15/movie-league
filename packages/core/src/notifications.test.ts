@@ -133,10 +133,7 @@ describe('dueNotifications', () => {
      * fastest way to teach a league to ignore the mail.
      */
     it('warns only the members who have not submitted, 48 hours out', () => {
-      const due = dueNotifications(
-        league({ current: threeOfFour() }),
-        at('2027-01-06T01:00:00Z'),
-      )
+      const due = dueNotifications(league({ current: threeOfFour() }), at('2027-01-06T01:00:00Z'))
 
       expect(find(due, 'submission_48h')).toMatchObject({
         occurrence: times.submissionClosesAt.toISOString(),
@@ -180,7 +177,10 @@ describe('dueNotifications', () => {
       const due = dueNotifications(
         league({
           current: threeOfFour({
-            state: state({ submittedAt: threeIn, times: { ...times, submissionClosesAt: extended } }),
+            state: state({
+              submittedAt: threeIn,
+              times: { ...times, submissionClosesAt: extended },
+            }),
           }),
         }),
         at('2027-01-09T01:00:00Z'),
@@ -345,7 +345,10 @@ describe('dueNotifications', () => {
      * the league, every tick, forever.
      */
     it('is silent for the floors planRound writes and the extension the tick persists', () => {
-      const waiting = dueNotifications(league({ current: threeOfFour() }), at('2027-01-09T01:00:00Z'))
+      const waiting = dueNotifications(
+        league({ current: threeOfFour() }),
+        at('2027-01-09T01:00:00Z'),
+      )
       expect(kindsOf(waiting)).not.toContain('deadline_extended')
       // The cascade really is above the stored floor here, which is the case that would
       // misfire if the comparison were made against the floor rather than the cascade.
@@ -417,12 +420,12 @@ describe('dueNotifications', () => {
         recipients: [alice],
       })
 
-      expect(find(dueNotifications(stalled, at('2027-01-05T13:05:00Z')), 'prompt_needed')).toMatchObject(
-        { occurrence: '2027-01-05' },
-      )
-      expect(find(dueNotifications(stalled, at('2027-01-06T13:00:00Z')), 'prompt_needed')).toMatchObject(
-        { occurrence: '2027-01-06' },
-      )
+      expect(
+        find(dueNotifications(stalled, at('2027-01-05T13:05:00Z')), 'prompt_needed'),
+      ).toMatchObject({ occurrence: '2027-01-05' })
+      expect(
+        find(dueNotifications(stalled, at('2027-01-06T13:00:00Z')), 'prompt_needed'),
+      ).toMatchObject({ occurrence: '2027-01-06' })
     })
 
     /**
@@ -430,9 +433,9 @@ describe('dueNotifications', () => {
      * York, and a nag keyed on the UTC date would send a second one that evening.
      */
     it('uses the league-local date, not the UTC one', () => {
-      expect(find(dueNotifications(stalled, at('2027-01-06T00:30:00Z')), 'prompt_needed')).toMatchObject(
-        { occurrence: '2027-01-05' },
-      )
+      expect(
+        find(dueNotifications(stalled, at('2027-01-06T00:30:00Z')), 'prompt_needed'),
+      ).toMatchObject({ occurrence: '2027-01-05' })
     })
 
     it('says nothing to a round that is merely waiting to open', () => {

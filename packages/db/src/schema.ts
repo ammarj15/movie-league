@@ -35,6 +35,7 @@ import {
   maxSeasonRounds,
   minLeagueSize,
   minSeasonRounds,
+  notificationKinds,
 } from '@movie-league/core'
 
 // Every column is named explicitly rather than relying on a casing convention. The
@@ -540,6 +541,71 @@ export const roundResults = pgTable(
   ],
 ).enableRLS()
 
+/**
+ * The kinds are `packages/core`'s list, as an enum rather than free text.
+ *
+ * SPEC.md § Notifications is a closed table of eleven triggers, and every other closed
+ * set in this schema is an enum for the same reason: a typo in a `kind` would create a
+ * dedup key that collides with nothing and mail the league on every tick, forever.
+ * The cost is that adding a kind needs a migration, which is the correct amount of
+ * friction for a new email a hundred people cannot unsubscribe from.
+ */
+export const notificationKind = pgEnum('notification_kind', notificationKinds)
+
+/** Polymorphic: `season_ended` has no round to key on. */
+export const notificationSubject = pgEnum('notification_subject', ['round', 'season'])
+
+/**
+ * One email, written **before** it is sent.
+ *
+ * SPEC.md § Notifications: "Each notification is written to `notifications` before
+ * sending, under the unique key `(user_id, kind, subject_type, subject_id,
+ * occurrence)`, so a scheduler retry cannot double-send." The unique IS the dedup --
+ * the tick inserts and reads back whether it was the one that got the row, and only
+ * the winner sends. A tick that crashes between the insert and the send loses that one
+ * email rather than sending it twice, which is the trade SPEC picks by saying "before".
+ *
+ * `occurrence` is what lets a kind legitimately repeat. Each repeating kind derives it
+ * from the thing that changed -- the derived extension index, the new deadline, the
+ * league-local date -- and `dueNotifications` in core is where that derivation lives.
+ * Everything else leaves it `''` and is therefore once-only, which is why the column is
+ * NOT NULL with an empty default: a nullable column would make the unique key useless,
+ * since in Postgres two NULLs do not collide.
+ *
+ * **`subject_id` carries no foreign key**, which is the price of one table serving both
+ * a round and a season. The alternative -- two nullable columns and a CHECK -- buys
+ * referential integrity for rows nothing ever reads back: this table is written and
+ * tested for collisions, never joined. A round deleted in a test fixture leaves a row
+ * behind, and a row behind is a notification correctly not sent twice.
+ */
+export const notifications = pgTable(
+  'notifications',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => profiles.id),
+    kind: notificationKind('kind').notNull(),
+    subjectType: notificationSubject('subject_type').notNull(),
+    subjectId: uuid('subject_id').notNull(),
+    occurrence: text('occurrence').notNull().default(''),
+    sentAt: timestamp('sent_at', { withTimezone: true }).notNull(),
+  },
+  (table) => [
+    unique('notifications_once_per_occurrence').on(
+      table.userId,
+      table.kind,
+      table.subjectType,
+      table.subjectId,
+      table.occurrence,
+    ),
+    // No index beyond that unique. The only statement this table ever takes is an
+    // INSERT ... ON CONFLICT DO NOTHING against exactly those five columns, which is
+    // the unique's own btree. Nothing lists a member's notifications, and an index for
+    // a query that does not exist is the mistake 0007 and 0009 both exist to undo.
+  ],
+).enableRLS()
+
 export const schema = {
   profiles,
   leagues,
@@ -551,10 +617,13 @@ export const schema = {
   watches,
   votes,
   roundResults,
+  notifications,
   memberRole,
   memberStatus,
   seasonStatus,
   roundStatus,
+  notificationKind,
+  notificationSubject,
 }
 
 export type ProfileRow = typeof profiles.$inferSelect
@@ -567,7 +636,9 @@ export type SubmissionRow = typeof submissions.$inferSelect
 export type WatchRow = typeof watches.$inferSelect
 export type VoteRow = typeof votes.$inferSelect
 export type RoundResultRow = typeof roundResults.$inferSelect
+export type NotificationRow = typeof notifications.$inferSelect
 export type MemberRole = (typeof memberRole.enumValues)[number]
 export type MemberStatus = (typeof memberStatus.enumValues)[number]
 export type SeasonStatus = (typeof seasonStatus.enumValues)[number]
 export type RoundStatus = (typeof roundStatus.enumValues)[number]
+export type NotificationSubject = (typeof notificationSubject.enumValues)[number]

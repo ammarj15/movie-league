@@ -133,6 +133,25 @@ export async function countBallotedVoters(db: Db, roundId: string): Promise<numb
 }
 
 /**
+ * Which eligible voters have a ballot in.
+ *
+ * The ids rather than `countBallotedVoters`' tally, because the 48-hour voting warning
+ * goes to the voters who have NOT balloted and a count cannot say who they are. The
+ * count stays: it is what the phase derivation takes, and SPEC.md § "A phase ends when
+ * its work is done" is explicit that nothing downstream of voting is measured from a
+ * ballot, so the phase must not start reading identities it does not need.
+ */
+export async function listBallotedVoterIds(db: Db, roundId: string): Promise<string[]> {
+  const rows = await db
+    .selectDistinct({ voterId: votes.voterId })
+    .from(votes)
+    .where(eq(votes.roundId, roundId))
+    .orderBy(asc(votes.voterId))
+
+  return rows.map((row) => row.voterId)
+}
+
+/**
  * One member's own ballot, best first.
  *
  * Safe at every phase: it carries only the caller's own ranking, which they wrote.

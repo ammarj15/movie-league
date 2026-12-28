@@ -811,13 +811,101 @@ interval on the free plan and can make HTTP calls.
 - `Notifier` port; Resend adapter. `notifications` rows written before send for dedup.
 - The tick also keeps the free Supabase project from pausing after 7 quiet days.
 
+### The shape, decided before writing any of it
+
+**Nothing the tick does may be a decision.** Every milestone since M4 has leant on the
+guarantee that a missed scheduler run changes no score, deadline or phase, and the way to
+keep it is to make the tick's whole input a function of rows that already exist. So:
+
+- `packages/core/src/notifications.ts` — **pure**. Given a round's state, its derived phase
+  and schedule, who has submitted, who has balloted, the roster and `now`, it returns the
+  notifications that are **due right now**, each with its recipients and its `occurrence`
+  key. No database, no clock, no templates.
+- `packages/db/src/queries/notifications.ts` — **performs**. `claimNotification` inserts the
+  row and reports whether this caller is the one that got it; the unique key is the dedup.
+  Plus the reads the tick scans with.
+- `apps/web/lib/notifications/*` — **presents**. Subject lines and bodies, which are product
+  copy and carry `NEXT_PUBLIC_SITE_URL`, not league logic.
+- `apps/web/lib/api/tick.ts` — **composes** the three, the same way `buildResults` and
+  `buildStandings` compose theirs. The route handler holds the bearer check and nothing else.
+
+### The eleven kinds, their windows, and their occurrence keys
+
+SPEC.md § Notifications is the table of triggers. This is the same table with the two
+columns the implementation needs: *when the tick considers it due*, and *what makes a repeat
+a distinct row*.
+
+| kind | subject | occurrence | to | due while |
+|---|---|---|---|---|
+| `round_opened` | round | `''` | everyone | phase `submitting` |
+| `submission_48h` | round | effective submission close, ISO | members with no submission | phase `submitting`, within 48h of it |
+| `round_extended` | round | the derived extension index | everyone | phase `submitting`, index ≥ 1 |
+| `deadline_extended` | round | `<which>:<new deadline ISO>` | everyone | a stored deadline is strictly above its automatic value |
+| `lineup_revealed` | round | `''` | everyone | phase `watching` |
+| `voting_opened` | round | `''` | everyone | phase `voting` |
+| `voting_48h` | round | effective voting close, ISO | eligible voters with no ballot | phase `voting`, within 48h of it |
+| `results_published` | round | `''` | everyone | the season's latest **finalised** round |
+| `round_cancelled` | round | `''` | everyone | the round the current round **replaces** |
+| `prompt_needed` | round | league-local date | commissioner | phase `scheduled` with a null prompt |
+| `season_ended` | season | `''` | everyone | the league's latest **ended** season |
+
+Three of those windows are not phases, and that is the point:
+
+- **`results_published` keys on the finalised round, not on a transition the tick saw.**
+  M8 made finalisation lazy, so the overwhelmingly common case is that a *page load*
+  finalises a round and the tick never witnesses it. A kind that fired on "the tick
+  finalised something" would never fire at all for a league that is keeping up.
+- **`round_cancelled` keys on `replaces_round_id`.** Expiry is derived and stores nothing,
+  so there is no column saying "this round expired"; the replacement that was materialised
+  against it is the only durable record, and it covers a commissioner's cancel too, since
+  `cancelRound` writes the replacement in the same transaction.
+- **`deadline_extended` keys on a comparison.** SPEC.md § Data model forbids the tick from
+  ever persisting into `voting_opens_at` or `voting_closes_at`, and the tick persists into
+  `submission_closes_at` only the value the automatic rule already derived. So a stored
+  deadline strictly above its automatic value can only have been put there by a human, and
+  that is the detection — no flag, no log, no new column. `effectiveDeadlines` grows three
+  `auto*` fields so the comparison has both sides to read.
+
+**Known and accepted: a phase shorter than the tick interval takes its email with it.** The
+three phase-window kinds are due *while the league is in that phase*. A round whose entire
+`voting` phase opens and closes inside one five-minute gap sends no "voting opens" mail.
+That is the cost of deriving email from state rather than keeping a transition log, and the
+alternative — emailing for every phase a finalised round ever passed through — backfills the
+whole history on the first tick. The kinds that must never be lost are exactly the three
+above, and none of them is a phase window.
+
+### What the tick writes
+
+Per league, in this order, because each step changes what the next one reads:
+
+1. Finalise the live round if it is due (`finaliseRound`, already idempotent and row-locked).
+2. `resolveCurrentRound`, which materialises a replacement for an expired round and leaves
+   the league on the round it is really on. Both of these are M8's functions called from a
+   second place, which is the whole design: the tick triggers logic that already works when
+   called directly.
+3. Persist the automatic extension — `submission_closes_at = derived`, and `extension_count`
+   to the derived index — **only when the derived value is strictly later than the stored
+   one**. `voting_opens_at` and `voting_closes_at` are never written here.
+4. Claim and send everything `dueNotifications` returns.
+
+Backstop expiry is not persisted; there is no column for it and none is needed.
+
+### Pieces
+
+- Migration `0010`: `notifications`, with the unique key from SPEC.md § Data model.
+- `auth.users` is read for addresses and never written. It is declared outside `schema.ts`
+  so drizzle-kit cannot generate DDL for a schema Supabase owns, and the PGlite harness
+  creates a stand-in before migrating.
+- Resend over `fetch`, not the SDK — one POST, and the TMDB proxy already set the pattern.
+- `env.ts` gains `cronSecret`, `resendApiKey`, `emailFrom` and `siteUrl`; `CRON_SECRET`,
+  `RESEND_API_KEY` and `EMAIL_FROM` join the bundle check's secret list.
+
 **Verify:** Test running the tick twice over the same state, asserting exactly one email per
 `(user, kind, subject, occurrence)` — including the two repeating kinds, where a *second*
 extension must produce a second email while a re-run of the same extension must not. Test that
 skipping ticks entirely leaves every phase, deadline and score correct, including a round past
 its backstop, and only delays mail. Screenshot of a real delivered email. Screenshot of the
 Supabase Cron job.
-
 ---
 
 ## M10 — End-to-end tests
