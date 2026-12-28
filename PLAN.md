@@ -419,6 +419,66 @@ function wait for M7/M8, which own ballots — PLAN already puts the trigger in 
 round response during `watching` and `voting` — including checking the raw JSON, not just
 the typed shape. Screenshots of the lineup and a film card, mobile and desktop.
 
+**Status: DONE.** Verified against the live Supabase project, driving the real UI with a real
+TMDB key.
+
+- `pnpm verify` green at 753 tests, up from 693 at the end of M5.
+- `next build` clean, with `/api/rounds/[id]/watches/[sid]` and
+  `/api/rounds/[id]/films/[tmdbId]/providers` registered. `pnpm check:bundle` reports
+  "checked 17 client files for 8 secrets: none present".
+- Migration 0005 applied to the live project. `watches` arrived with RLS on, zero policies,
+  and `anon`/`authenticated` holding no grant of any kind — M1's revoked **default
+  privileges** holding for the third milestone running.
+- **The security property, proven on live data.** With three real films in a `watching`
+  round, `GET /api/rounds/:id` was fetched from the signed-in browser and the raw body
+  searched for every member's uuid and every display name: none present, 3,553 bytes. A
+  reaction written by another member against *my own* film did not appear to me, while my
+  own reaction did. Then the round was finalised directly and the same request returned
+  "Picked by Grace" and the reactions attributed by name — both halves watched to turn on.
+- **The ordering rule, on real data.** The films arrived Vertigo, Cape Fear, The Godfather
+  and were served Cape Fear, The Godfather, Vertigo. Arrival order and alphabetical order
+  disagree in the fixture on purpose; the league page had been printing "1 of 3 films in"
+  as each one landed, which is what makes arrival order a leak rather than a detail.
+- **Where to watch, live from TMDB.** Cape Fear came back with YouTube TV under Streaming
+  and five services each under Rent and Buy, in US, with "Streaming data from JustWatch"
+  and TMDB's deep link beside it — which their terms for that endpoint specifically require.
+- Screenshots at 375px and desktop: the revealed lineup, a film card with providers open,
+  the mark-watched form, and the finalised reveal naming submitters and reactions. The
+  375px captures again use a same-origin 375×812 iframe, since Chrome will not size a
+  window below ~614px on macOS.
+- All fixtures removed afterwards; the live database is back to the single league and
+  single member M5 left it with.
+
+**Two bugs only the live run could find**, both fixed and re-proven there:
+
+- **SPEC's own placeholder was cut off at 375px.** § Watch fixes the wording — "One line is
+  plenty — even just 'watched'. If you haven't seen it, leave this blank." — and as a
+  `placeholder` on a 273px input it renders as "One line is plenty — even just 'watche".
+  The half that disappears is the half explaining how to say you have *not* seen the film.
+  It is now a hint under the field, verbatim and wrapping, with the placeholder reduced to
+  "watched". Second bug of this shape in two milestones after M5's warning below twenty
+  search results, and DECISIONS.md now names the general form: *copy that is in the DOM is
+  not copy that is on the screen.*
+- **The reveal printed the reader's own reaction twice**, once as "You watched this — …"
+  and again in the revealed list two lines below. The watch control now disappears once
+  the reactions no longer have to be hidden.
+
+**Three places this milestone went beyond SPEC.md**, each amended there and argued in
+DECISIONS.md: the lineup is ordered **by title**, because `created_at` is arrival order and
+arrival order has been public on the league page since M4; a member **cannot mark their own
+film watched**, which SPEC never said but `votes` already CHECKs the equivalent of; and
+`films` gains **`top_cast`**, because § Watch asks a card for "cast" and the data model only
+carried the overlap rule's single `lead_actor`. A CHECK ties the two together.
+
+**The reveal side is implemented, not deferred.** Nothing can reach `finalised` until M8
+writes `round_results`, but `submittersAreVisible` is keyed on the status rather than on the
+clock, so a test can set it and watch the rule turn off. "Hidden until finalised" asserted
+only in the hiding direction is satisfied by an endpoint that returns nothing at all.
+
+**Deferred, with reasons:** watch counts per film are not shown — nothing in SPEC asks for
+them and the closest thing it does say is that reactions stay hidden, so the smallest
+surface wins. There is no `DELETE` on a watch, matching § API outline exactly.
+
 ---
 
 ## M7 — Voting

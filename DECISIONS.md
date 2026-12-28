@@ -774,6 +774,96 @@ matters.
 **Cost:** one extra CI step and a production build on every PR.
 
 
+### The lineup is ordered by title, because arrival order is public
+**Chosen:** `orderLineup` in core sorts the revealed lineup by film title, locale pinned to
+`en`, with the tmdb id breaking a tie. The lineup entries carry no `created_at`.
+**Alternatives:** `submissions.created_at`, which is what every other query in `packages/db`
+sorts by and what the rows arrive in; a per-round deterministic shuffle seeded on the round id.
+**Why:** SPEC.md § Visibility rule 2 forbids "an ordering that leaks it", and arrival order is
+the leak in plain sight. The league page has been printing "2 of 3 films in" since M4, so any
+member who looked at it during the submission window knows who submitted first, second and
+third — serve the lineup in that order and they have the whole mapping, without guessing
+anything. A shuffle would also work and is harder to reason about: a member cannot tell a
+shuffle from an order, so they cannot tell whether they are looking at a leak. Alphabetical is
+visibly meaningless, which is the property worth having.
+**Why the locale is pinned:** `localeCompare` with no locale reads the host's, so two
+serverless instances could order the same round differently, and a member who saw both would
+learn that the order carries information after all.
+**Cost:** the member who picked a film starting with A knows their film is first, which is a
+fact about their own pick and tells them nothing about anyone else's.
+
+### A member cannot mark their own film watched
+**Chosen:** `PUT /api/rounds/:id/watches/:sid` answers 403 when the submission is the caller's
+own, and the card says "This one is yours" instead of offering the control.
+**Alternatives:** allow it, since SPEC.md does not forbid it; silently ignore it.
+**Why:** SPEC.md does not say, but `votes` already carries `CHECK voter_id <> submission.user_id`
+for the same underlying reason — you do not rank your own film either. A reaction exists to say
+"I have seen this", which cannot be in doubt for a film you chose, and on results night it would
+render as a member talking to themselves beneath their own pick. Nothing in scoring reads
+`watches`, so this is about what results night says, not about points.
+**Cost:** a member who genuinely wants to annotate their own pick cannot. Round chat is the
+v2 answer to that.
+
+### There is no un-watch, and a blank reaction is a 400
+**Chosen:** `PUT` only, as SPEC.md § API outline lists. A blank or whitespace-only reaction is
+rejected with the sentence core writes; it does not delete the row.
+**Alternatives:** a `DELETE` beside the `PUT`; treat a blank reaction as "remove my watch".
+**Why:** SPEC.md § Watch makes the *absence* of a row the way to say you have not seen a film —
+"leaving it blank simply means no watch is recorded" — which is what not pressing the button
+already does. Making a blank reaction mean "undo" gives one input two meanings, and the
+destructive one would fire on an accidental clear with no confirmation. Marking a film watched
+also costs a sentence of typing, so it is not a tap anybody makes by accident.
+**Cost:** a member who marked the wrong film watched is stuck with the row until the round
+finalises. `watches` feeds nothing but display, so the damage is one wrong line on results
+night.
+
+### Watch providers are fetched live, and never cached in `films`
+**Chosen:** `GET /api/rounds/:id/films/:tmdbId/providers?region=XX` calls TMDB on demand, with
+the region read from the browser's locale and defaulting to `US`. No column, no `films` field.
+**Alternatives:** cache a providers blob on `films` alongside the rest of the TMDB data; fetch
+them with the lineup, server-side, for every film at once.
+**Why:** everything else cached on `films` is a property of the film — its director does not
+change. This is a property of the film *and* a country *and* a week: titles move between
+services constantly, and five members of one league can be in five countries, so one cached
+answer is stale for everyone but whoever filled it. Fetching on demand also means we only
+spend a TMDB call on a card somebody actually opened.
+**Why there is no region column:** SPEC.md has no member region and asks for none. The browser
+knows, and sending it per request costs nothing.
+**What TMDB requires:** their terms for this endpoint are stricter than for the rest of the
+API — "In order to use this data you must attribute the source of the data as JustWatch" —
+so the card carries that line and their deep link. Checked against their current documentation
+rather than remembered.
+**Cost:** one request per card opened, and a card that cannot answer when TMDB is down. It
+answers 503 there, like search.
+
+### `films.top_cast`, with a CHECK tying it to `lead_actor`
+**Chosen:** a `text[]` of TMDB's first four billed names, and
+`CHECK (lead_actor IS NOT DISTINCT FROM top_cast[1])`.
+**Alternatives:** render only `lead_actor`, which is all SPEC.md § Data model lists; fetch the
+full credits live for each card; store the whole cast.
+**Why:** SPEC.md § Watch puts "cast" on the film card and one name is not a cast, so something
+had to give — and a column is cheaper than a live call for data that never changes. The CHECK
+is there because the two columns are one fact seen twice: `lead_actor` is what the overlap
+warning compares, `top_cast` is what the card prints, and without the constraint a refreshed
+cache could warn a member that a film "also stars" somebody the card beside it does not list.
+It is the same discipline as `collection_id`/`collection_name` and `departed_at`/`status`.
+**Cost:** migration 0005 has to backfill before adding the CHECK, which is why that file is
+not exactly what drizzle-kit generated.
+
+### `awaiting_finalisation` shows the films and hides the people
+**Chosen:** `lineupIsVisible` is true from `watching` through `finalised`;
+`submittersAreVisible` is true for `finalised` alone.
+**Alternatives:** reveal everything once the voting deadline has passed, which is the plain
+reading of "voting closes, the round finalises".
+**Why:** those are two instants, not one. Finalisation is lazy — SPEC.md § "Phase is derived"
+makes it the first request that needs results, or the tick — so `awaiting_finalisation` lasts
+as long as it takes somebody to load a page, which could be days. A ballot can still be cast
+in that window, and a reveal keyed on the clock rather than on the completed write would be
+open for all of it. Keying on `status = 'finalised'` means the reveal and the frozen scores
+happen in the same transaction, which is the only pairing that cannot be raced.
+**Cost:** none visible to a member: the request that would show them the reveal is the request
+that triggers finalisation, from M8 on.
+
 ## Things we got wrong
 
 ### Treated an applied migration as editable
@@ -1059,3 +1149,17 @@ already early-closed into `watching` with the lineup revealed — back to two fi
 rule is what makes something else monotone — and SPEC.md names this one as one of three facts
 that make the early close as stable as a stored timestamp — the database has to hold it, in the
 same transaction as the write it guards.
+
+### Cut off SPEC's own placeholder at 375px
+**What happened:** SPEC.md § Watch fixes the mark-watched placeholder word for word: *"One line
+is plenty — even just 'watched'. If you haven't seen it, leave this blank."* It went in as the
+input's `placeholder`, which is correct on a desktop and, at 375px, renders as "One line is
+plenty — even just 'watche". The half that disappears is the half that tells a member how to
+say they have **not** seen the film — the only place in the app that explains it.
+**How it was caught:** rendering the real page in a 375×812 iframe during the live run. Every
+test passed; the string was in the DOM, exactly as SPEC wrote it.
+**The rule:** this is the second bug of this shape in two milestones, after M5's overlap warning
+rendered below twenty search results. *Copy that is in the DOM is not copy that is on the
+screen.* A string that carries an instruction belongs somewhere that wraps — a hint under the
+field — and the placeholder gets the short version. Mobile-first means reading the page at
+375px, not just checking it does not overflow.
