@@ -195,20 +195,25 @@ function FilmCard({
         // a reaction -- saying you have seen it -- cannot apply.
         <p className="text-sm opacity-70">This one is yours.</p>
       ) : (
-        <WatchControl
-          entry={entry}
-          canReact={canReact}
-          editing={editing}
-          reaction={reaction}
-          busy={busy}
-          onEdit={() => {
-            setReaction(entry.myReaction ?? '')
-            setEditing(true)
-          }}
-          onCancel={() => setEditing(false)}
-          onChange={setReaction}
-          onSubmit={save}
-        />
+        // Only while the reactions are still private. Once they are revealed the list
+        // below includes the caller's own, and the live run printed it twice: "You
+        // watched this -- ..." and then "ammar -- ..." two lines later.
+        entry.reactions === null && (
+          <WatchControl
+            entry={entry}
+            canReact={canReact}
+            editing={editing}
+            reaction={reaction}
+            busy={busy}
+            onEdit={() => {
+              setReaction(entry.myReaction ?? '')
+              setEditing(true)
+            }}
+            onCancel={() => setEditing(false)}
+            onChange={setReaction}
+            onSubmit={save}
+          />
+        )
       )}
 
       {entry.submittedBy !== null && (
@@ -271,14 +276,26 @@ function WatchControl({
       <form onSubmit={onSubmit} className="flex flex-col gap-2">
         <label className="flex flex-col gap-1">
           <span className="text-sm opacity-70">What did you make of it?</span>
+          {/*
+            SPEC.md § Watch step 3 fixes this sentence, and it is a HINT rather than
+            the placeholder because at 375px the placeholder is cut off at "even just
+            'watche" -- and the half that goes missing is the half that tells a member
+            how to say they have not seen the film. Found by rendering the real page
+            at 375px; the same shape of bug as M5's warning below twenty results.
+          */}
           <input
             value={reaction}
             onChange={(event) => onChange(event.target.value)}
             maxLength={reactionMaxLength}
             autoFocus
-            placeholder="One line is plenty — even just 'watched'. If you haven't seen it, leave this blank."
+            aria-describedby={`reaction-hint-${entry.submissionId}`}
+            placeholder="watched"
             className="border-ink/20 min-h-12 rounded-lg border px-3 text-base"
           />
+          <span id={`reaction-hint-${entry.submissionId}`} className="text-xs opacity-60">
+            One line is plenty — even just &lsquo;watched&rsquo;. If you haven&rsquo;t seen it,
+            leave this blank.
+          </span>
         </label>
         <div className="flex flex-wrap gap-2">
           <button
