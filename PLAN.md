@@ -537,6 +537,74 @@ surface wins. There is no `DELETE` on a watch, matching § API outline exactly.
 of the ballot with the skip cost visible. Mobile screenshot proving the ranking interaction
 works by touch.
 
+**Status: DONE.** Verified against the live Supabase project, driving the real UI.
+
+- `pnpm verify` green at 843 tests, up from 766 at the end of M6.
+- `next build` clean, with `/api/rounds/[id]/ballot` registered. `pnpm check:bundle` reports
+  "checked 17 client files for 8 secrets: none present".
+- Migration 0006 applied to the live project. `votes` arrived with RLS on, zero policies, and
+  `anon`/`authenticated` holding no grant of any kind — M1's revoked **default privileges**
+  holding for the fourth milestone running. All six constraints are there and so is the
+  hand-added `votes_not_your_own_film` trigger, which is the only part of 0006 drizzle-kit
+  did not write.
+- **The early close, on real data.** A three-member round in `voting`, with its deadline three
+  days away: the third ballot moved it to `awaiting_finalisation` immediately, with no tick,
+  no write and nothing persisted. The next ballot was refused 409 `round_not_voting` and a
+  *reaction edit* was refused 409 `round_not_watchable` — which is the rule `watch.ts` has
+  claimed since M6 and could not demonstrate until there were ballots to close a round with.
+- **A ballot is private, proven on the bytes.** With all three ballots in, `GET /api/rounds/:id`
+  was fetched from the signed-in browser and the raw body searched for every member's uuid and
+  display name: none present, 2,941 bytes, every `submittedBy` and every `reactions` null. The
+  API test asserts the sharper version — each submission id appears once for its lineup entry
+  plus once per place on the **reader's own** ballot, so another member's ranking leaves no
+  trace at all.
+- **Then the round was finalised directly** and the same request returned "Picked by Grace",
+  the reactions by name, and the caller's own ballot beside them. Both halves watched to turn
+  on, as M6 did for the lineup.
+- **The ranks are what the ballot means.** A ranking sent in a different array order than its
+  own numbers is scored by the numbers; `{1, 3}` is refused rather than renumbered. That rule
+  is why the body carries explicit places at all — see DECISIONS.md.
+- Screenshots at 375px and desktop: the empty ballot with the films to rank, a ranked list with
+  its arrows, the inline reaction prompt for a film ranked but never watched, the skip cost
+  above the button, the confirmation repeating it, and the finished "your ballot is in" state.
+  The 375px captures again use a same-origin 375×812 iframe, since Chrome will not size a
+  window below ~614px on macOS.
+- The fixture league, its members, films, submissions, watches and votes were all removed
+  afterwards; the live database is back to the single league and single member M6 left it with.
+
+**Two bugs only the live run could find**, both fixed and re-proven there:
+
+- **A fast drag did nothing.** The pointer-move handler read `dragging` from React state, so a
+  gesture whose down, move and up all land in one frame saw `null` — the component had not
+  re-rendered yet. That is a flick on a phone, which is the device this ranking exists for. The
+  index lives in a ref now and the state only draws the highlight.
+- **A long title truncated to ten characters.** A ranked row carried a drag handle, a number and
+  three 40px controls, which leaves about 115px for the title at 375px: *Dr. Strangelove or: How
+  I Learned to Stop Worrying and Love the Bomb* rendered as "Dr. Stran…", and a ballot whose
+  rows cannot be told apart is not a ballot. The controls take their own line and the title
+  takes the width. Third bug of this shape in three milestones — *copy that is in the DOM is not
+  copy that is on the screen* — and all three were caught by rendering the real page at 375px.
+
+**And one the live run made obvious without failing:** a member with no film in the round was
+shown the whole ranking form, with a skip penalty computed against an `E` they do not have, for
+a ballot the API answers 403. `BallotFacts` now carries `eligible`, the cost is zeroed for them,
+and the panel says they cannot vote. The API test's fourth member — who never submits, and is
+the reason "every eligible voter" is smaller than "every member" in that fixture — pins it.
+
+**Three places this milestone went beyond PLAN.md or SPEC.md**, each amended there and argued in
+DECISIONS.md: the ballot body carries **explicit ranks** rather than array order, because
+"a ballot of `{1,3}` is rejected at the API" is a rule a bare list of ids cannot express; a
+ballot that ranks **nothing** is refused, because it writes no rows and so cannot be told from
+never voting, which is the condition the round ends on; and `voting`'s early close is **derived
+here** rather than in M8 — M8 still owns finalisation, which is the write, but the phase has to
+be true the instant the last ballot lands or reactions stay editable against ballots that can
+never change.
+
+**Deferred, with reasons:** `round_results` is not written and the next round does not open —
+both are M8's, and the round correctly sits in `awaiting_finalisation` until then. The league
+page's round panel carries no ballot facts: the panel is a summary and links to the round, which
+is the same line `lineup` is on.
+
 ---
 
 ## M8 — Finalisation, results, and the leaderboard
