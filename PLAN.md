@@ -849,30 +849,35 @@ a distinct row*.
 | `prompt_needed` | round | league-local date | commissioner | phase `scheduled` with a null prompt |
 | `season_ended` | season | `''` | everyone | the league's latest **ended** season |
 
-Three of those windows are not phases, and that is the point:
+Three of those kinds are keyed on durable state rather than on a phase, and so cannot be
+lost however long the scheduler is down. All three are read at the **league** level, never
+off the current round or the latest season — both narrower readings shipped during this
+milestone and both lost an email at a boundary:
 
-- **`results_published` keys on the finalised round, not on a transition the tick saw.**
-  M8 made finalisation lazy, so the overwhelmingly common case is that a *page load*
+- **`results_published` keys on the latest finalised round, not on a transition the tick
+  saw.** M8 made finalisation lazy, so the overwhelmingly common case is that a *page load*
   finalises a round and the tick never witnesses it. A kind that fired on "the tick
   finalised something" would never fire at all for a league that is keeping up.
-- **`round_cancelled` keys on `replaces_round_id`.** Expiry is derived and stores nothing,
-  so there is no column saying "this round expired"; the replacement that was materialised
-  against it is the only durable record, and it covers a commissioner's cancel too, since
-  `cancelRound` writes the replacement in the same transaction.
-- **`deadline_extended` keys on a comparison.** SPEC.md § Data model forbids the tick from
-  ever persisting into `voting_opens_at` or `voting_closes_at`, and the tick persists into
-  `submission_closes_at` only the value the automatic rule already derived. So a stored
-  deadline strictly above its automatic value can only have been put there by a human, and
-  that is the detection — no flag, no log, no new column. `effectiveDeadlines` grows three
-  `auto*` fields so the comparison has both sides to read.
+- **`round_cancelled` keys on the latest replaced round.** Expiry is derived and stores
+  nothing, so there is no column saying "this round expired"; the replacement that was
+  materialised against it is the only durable record, and it covers a commissioner's cancel
+  too, since `cancelRound` writes the replacement in the same transaction.
+- **`season_ended` keys on the latest ended season.**
+
+**`deadline_extended` keys on a comparison.** SPEC.md § Data model forbids the tick from
+ever persisting into `voting_opens_at` or `voting_closes_at`, and the tick persists into
+`submission_closes_at` only the value the automatic rule already derived. So a stored
+deadline strictly above its automatic value can only have been put there by a human, and
+that is the detection — no flag, no log, no new column. `effectiveDeadlines` grows three
+`auto*` fields so the comparison has both sides to read. It is still gated to a live phase,
+so unlike the three above it can be lost.
 
 **Known and accepted: a phase shorter than the tick interval takes its email with it.** The
-three phase-window kinds are due *while the league is in that phase*. A round whose entire
+other eight kinds are due only *while* the league is in a given phase. A round whose entire
 `voting` phase opens and closes inside one five-minute gap sends no "voting opens" mail.
 That is the cost of deriving email from state rather than keeping a transition log, and the
 alternative — emailing for every phase a finalised round ever passed through — backfills the
-whole history on the first tick. The kinds that must never be lost are exactly the three
-above, and none of them is a phase window.
+whole history on the first tick. It cannot reach the three kinds above.
 
 ### What the tick writes
 

@@ -36,6 +36,17 @@ export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
 
 /**
+ * Longer than the platform default, because this route's work is a loop.
+ *
+ * Sends are sequential with a five-second timeout each, so a slow Resend and a league
+ * of five owed two kinds can exceed Vercel's ten-second default and be killed
+ * mid-loop. Nothing is corrupted when that happens -- unclaimed notifications are
+ * simply due again on the next tick -- but a message in flight at the kill keeps its
+ * claim and is lost, and silently. Sixty seconds is the Hobby plan's ceiling.
+ */
+export const maxDuration = 60
+
+/**
  * Constant-time comparison of the bearer token.
  *
  * `===` on a secret leaks its prefix through timing, which is a real attack against an

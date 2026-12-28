@@ -1166,6 +1166,20 @@ case with no table was also the one case with no way to reach the archive.
 tiny; a single query returning the newest season with results would be the fix if it ever is
 not.
 
+### A round cancelled by a season ending gets no notice of its own
+**Chosen:** `round_cancelled` is due for the league's latest **replaced** round. A round that
+`endSeasonEarly` swept up has no replacement, and is not announced.
+**Alternatives:** widening the query to every `status = 'cancelled'` round.
+**Why:** `cancelRound` writes a replacement in the same transaction, so a round that ends
+while the league plays on always has one — that is the case members need to know about,
+because something follows it. A round cancelled *because the season is over* is a round
+nobody was playing, and `season_ended` is that league's notice. Widening the query also picks
+up the replacement itself, which `endSeasonEarly` cancels too: the league would be told
+"Round 2 is over" about a round that never opened.
+**Cost:** a commissioner who ends a season mid-`submitting` leaves a cancelled round nobody
+is emailed about individually. They are emailed that the season ended, which is the larger
+fact.
+
 ### The tick emails about state, never about transitions
 **Chosen:** every notification is due as a function of what the database holds right now --
 the current round's phase, the season's latest finalised round, the round the current one
@@ -1264,6 +1278,58 @@ eight: the tick sends in a loop for a cron job, not for a member watching a page
 
 
 ## Things we got wrong
+
+### Keyed three notifications on "the latest season" and "the current round", and lost two of them
+**What happened:** `readTickLeague` read `results_published` and `season_ended` off the
+league's *latest season*, and `round_cancelled` off the *current round*. Both are narrower
+than the question being asked, and both lost an email at a boundary:
+
+- a commissioner who reads the final results and immediately starts the next season makes the
+  newest season one with no finalised round and no end date, so **both** emails stop being
+  due — for a round and a season nobody has been told about. Results night is the likeliest
+  moment for that sequence, not the least;
+- `endSeasonEarly` leaves no running season, so `resolveCurrentRound` returns null and
+  `round_cancelled` can never fire again. A commissioner who cancels a round and ends the
+  season two minutes later takes the notice with them.
+
+**Why it was the same mistake twice:** the first was found by reasoning through the season
+boundary and fixed; the fix did not generalise to the third kind, which was found by the
+pre-review a few minutes later, which reproduced it. All three are now read at the league
+level, which is the question actually being asked.
+**And it is the same mistake a third time.** DECISIONS already records
+§ "The leaderboard shows the newest season that *has* a table", which is this shape exactly:
+*a newest season is not a season with something to say.* Having written that sentence down
+did not stop me writing the bug again three milestones later.
+
+### Wrote notification copy that asserted facts it had not checked
+**What happened:** two of the eleven emails stated things that were false for a league that
+had taken a different legal path.
+- `round_cancelled` said the round "never reached three films", which is the *expiry* case.
+  `canCancelRound` lets the commissioner cancel throughout `submitting`, which includes a
+  round that has three films and is waiting on a fourth member — and the kind deliberately
+  covers both. A four-member league with three films in would have been told something
+  plainly untrue about a round they had all submitted to.
+- `season_ended` said "the lowest round is dropped where the season ran long enough for it".
+  `drop_lowest` is a per-season choice the copy never consulted.
+**Why:** both sentences were written from the shape of the data the fixture happened to have,
+and the tests asserted on subject lines rather than bodies.
+**Fix:** `round_cancelled` now says only what is true of both ways a round ends there, and
+`season_ended` no longer explains a scoring rule at all — the standings page states it, next
+to the table it was applied to. A scoring rule explained in an email is a scoring rule that
+will be wrong the day it changes.
+
+### Let the tick extend a round that had never opened
+**What happened:** `persistExtension` guarded on `rounds.status = 'active'` and not on the
+prompt. A replacement round sits unprompted until a commissioner writes one, but its planned
+`original_submission_deadline` still goes by — so the derivation extended it, and the tick
+stored the result. Reproduced by the pre-review: a replacement left alone for six weeks was
+written `extension_count = 10`, and `setPrompt` then rebased all five timestamps and opened it
+for real still carrying the ten.
+**Why it was invisible:** nothing reads `extension_count` — it is write-only, by SPEC's own
+design — so no behaviour changed and no test could fail. The first UI to render "extended 10
+times" would have shown a lie.
+**Fix:** `persistExtension` returns null for a round with no prompt, and `setPrompt` resets
+`extension_count` as part of the rebase it already performs on every other column.
 
 ### Let drizzle-kit re-propose a statement a hand-written migration had already run
 **What happened:** `pnpm db:generate` for M9's `notifications` table also emitted

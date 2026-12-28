@@ -12,7 +12,7 @@
  * note made literal. What is due is `dueNotifications` in `@movie-league/core`.
  */
 
-import { and, asc, desc, eq, isNotNull } from 'drizzle-orm'
+import { aliasedTable, and, asc, desc, eq, isNotNull } from 'drizzle-orm'
 import type { LeagueNotificationFacts, RoundSchedule } from '@movie-league/core'
 import type { Db } from '../client'
 import { leagues, rounds, seasons, type LeagueRow } from '../schema'
@@ -122,29 +122,34 @@ export async function readTickLeague(db: Db, league: LeagueRow, now: Date): Prom
     })
   }
 
+  // The latest round in this league that something was materialised to replace --
+  // cancelled by the commissioner, or expired. Read here rather than off the current
+  // round, because `endSeasonEarly` leaves no current round at all and a commissioner
+  // who cancels a round and then ends the season would take the notice with them.
+  // Found by M9's pre-review, which reproduced the loss.
+  const replacement = aliasedTable(rounds, 'replacement')
+  const [replaced] = await db
+    .select({ id: rounds.id, index: rounds.index, prompt: rounds.prompt })
+    .from(replacement)
+    .innerJoin(rounds, eq(rounds.id, replacement.replacesRoundId))
+    .innerJoin(seasons, eq(seasons.id, replacement.seasonId))
+    .where(eq(seasons.leagueId, league.id))
+    .orderBy(desc(seasons.number), desc(replacement.index))
+    .limit(1)
+  if (replaced) {
+    labels.set(replaced.id, {
+      subjectType: 'round',
+      number: replaced.index,
+      prompt: replaced.prompt,
+    })
+  }
+
   if (resolved) {
     labels.set(resolved.round.id, {
       subjectType: 'round',
       number: resolved.round.index,
       prompt: resolved.round.prompt,
     })
-
-    // The round this one replaces is named by `round_cancelled`, and is the one round a
-    // due notification can point at that nothing else above has read.
-    if (resolved.round.replacesRoundId !== null) {
-      const [replaced] = await db
-        .select({ index: rounds.index, prompt: rounds.prompt })
-        .from(rounds)
-        .where(eq(rounds.id, resolved.round.replacesRoundId))
-        .limit(1)
-      if (replaced) {
-        labels.set(resolved.round.replacesRoundId, {
-          subjectType: 'round',
-          number: replaced.index,
-          prompt: replaced.prompt,
-        })
-      }
-    }
   }
 
   return {
@@ -158,6 +163,7 @@ export async function readTickLeague(db: Db, league: LeagueRow, now: Date): Prom
       activeMemberIds,
       latestFinalisedRoundId: finalised?.id ?? null,
       endedSeasonId: endedSeason?.id ?? null,
+      latestReplacedRoundId: replaced?.id ?? null,
       current: resolved
         ? {
             roundId: resolved.round.id,
@@ -166,7 +172,6 @@ export async function readTickLeague(db: Db, league: LeagueRow, now: Date): Prom
               (owner) => owner.userId,
             ),
             voterIds: await listBallotedVoterIds(db, resolved.round.id),
-            replacesRoundId: resolved.round.replacesRoundId,
           }
         : null,
     },
