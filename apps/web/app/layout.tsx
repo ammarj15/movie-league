@@ -33,9 +33,19 @@ export const metadata: Metadata = {
   },
   // An invite link is pasted into a group chat, which is the one place a card is read.
   twitter: { card: 'summary' },
-  // Deliberate. A league is the people holding its invite code; SPEC.md § Out of scope
-  // rules out public or discoverable leagues, and a crawled league page would be the
-  // first step towards one.
+  /**
+   * Nothing is indexable by default, and pages opt in.
+   *
+   * SPEC.md § Out of scope rules out public or discoverable leagues, and the risk is
+   * worse than a league page in a search result: `/join/<code>` *is* the invite. A
+   * default of "no" means a route added next milestone is private without anybody
+   * remembering to make it so.
+   *
+   * `/about` overrides this, and it is the only page that does -- it says what the app
+   * is, holds no league data, and is the page a link would point at. Lighthouse scores
+   * the SEO category largely on indexability, so expect it to sit near 60 on every page
+   * but that one. That is the setting working, not a defect.
+   */
   robots: { index: false, follow: false },
 }
 

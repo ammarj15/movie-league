@@ -29,6 +29,9 @@ import { PageShell } from '@/app/shell'
 export const metadata: Metadata = {
   title: 'About and credits — Movie League',
   description: 'What Movie League is, how a round scores, and where the film data comes from.',
+  // The one page that overrides the root layout's blanket `noindex`. It describes the
+  // app and carries no league data; everything else in here is private by default.
+  robots: { index: true, follow: true },
 }
 
 export default function AboutPage() {

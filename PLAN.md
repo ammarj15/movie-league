@@ -1113,21 +1113,32 @@ league or a round. Wide grows `max-w-md` → `sm:max-w-2xl` → `lg:max-w-5xl`. 
 are Tailwind's own `sm` (640) and `lg` (1024), which is what puts 768 in the middle band
 and 1280 in the top one.
 
-**Two columns at `lg`, and only there.** The league page becomes `main` (round panel,
-leaderboard) and `aside` (roster, invite, commissioner controls); the round page becomes
-`main` (submission or ballot, results) and `aside` (the round's own state). Every panel is
-already a self-contained `<section>`, so this is a wrapper and not a rewrite. The lineup
-goes 1-up → `sm:grid-cols-2` → `lg:grid-cols-3`. **Source order is the mobile order**, so
-the 375px column is unchanged and M10's twelve specs keep passing against it.
+**Two columns at `lg`, and only there.** The league page becomes a main column (round
+panel, leaderboard) and an `aside` (roster, invite, commissioner controls). Every panel was
+already a self-contained `<section>`, so this is a wrapper and not a rewrite — but
+splitting a page into columns *forces* a source order, and the round panel now comes first
+where the roster used to. That is a real change to the phone layout, taken deliberately:
+the round is the only thing on the page with a deadline on it.
 
-**The four route-level states.**
+**The round page needed three layouts, not two.** The first version split it in two
+whatever the phase, which at 1280 put one line of text in a column of its own beside an
+empty half-screen — a page that reads as having failed to load. What it does now is decided
+by what the phase actually puts on the page: a narrow centred column while it is taking
+films, one full-width column with the films three across while it is being watched, and two
+columns once there is a ballot or a results table to put beside them. The lineup follows:
+1-up → `sm:grid-cols-2` → three across when it has the width, one when it is sharing.
+
+**The route-level states.**
 
 | File | What it answers |
 |---|---|
 | `app/not-found.tsx` | Every `notFound()` in the app — a league that is not yours, a round that is not there, a URL that was never a page. One wording for all of them, because telling them apart is what rule 1 of § Visibility forbids. |
-| `app/error.tsx` | A query that threw. Carries `reset()`, and says nothing about what failed. |
+| `app/error.tsx` | A query that threw. Carries `reset()`, and says nothing about what failed — not the message, not the digest. |
 | `app/global-error.tsx` | The same, for a throw in the root layout, where there is no shell left to render into. Ships its own `<html>`. |
-| `loading.tsx` ×4 | `/leagues`, `/leagues/[id]`, `/leagues/[id]/seasons`, `/rounds/[id]` — the four pages that await Postgres. Skeletons at the shape of the page, not a spinner. |
+
+**And no `loading.tsx`, which is this milestone's finding.** The plan above called for four
+of them. They cost the app a security property; see below. The skeletons live in a
+`<Suspense>` *inside* each page instead, placed after the membership check.
 
 **`/about`.** What the league is, how scoring works in three lines, the round-chat note,
 and the credits: the TMDB logo and sentence their terms name, and JustWatch named as the
@@ -1142,17 +1153,43 @@ and SPEC.md § Out of scope keeps it that way.
 
 ### Verify
 
-- **`responsive.spec.ts`**: every page, at 375 / 768 / 1280, asserting the document never
-  scrolls horizontally (`scrollWidth <= clientWidth`) and that the primary control is
-  still at least 44px tall. A screenshot per page per width is written to
-  `e2e/.results/responsive/`, which is the milestone's evidence rather than a decoration.
-- **The 404 and the error page are driven**, not eyeballed: a signed-in member asking for
-  a league that is not theirs must get our page, not Next's.
+- **`responsive.spec.ts`**: every page, at 375 / 768 / 1280, asserting that the document
+  never scrolls sideways and that no element inside `<main>` runs past the right edge —
+  the second of those catches the child that overflows inside a parent which clips it, and
+  so hides the evidence. It also asserts the league page actually *is* two columns above
+  `lg` and one below, by measuring them. A screenshot per page per width goes to
+  `e2e/.results/responsive/`, and the round is walked through watching → voting →
+  finalised rather than photographed once, because it has three layouts.
+- **The 404 is asserted as a status**, not as the words on the page. That distinction is
+  what caught the `loading.tsx` defect.
 - `pnpm verify` green, the full Playwright suite green.
-- **Lighthouse against the deployed site**, now that deployment protection is off, with
-  all four scores recorded here.
-- **A real league played through one round by real people.** This one is the user's, and
-  it is the only part of this plan that cannot be automated.
+- **Lighthouse against the deployed site**, now that deployment protection is off.
+- **A real league played through one round by real people.** The user's, and the only part
+  of this plan that cannot be automated.
+
+### What this milestone found
+
+- **A `loading.tsx` at `app/leagues/` turned every private league into a 200.** A loading
+  file wraps its own segment *and every route beneath it* in a Suspense boundary, so
+  `/leagues/:id` streamed — and a streamed response has sent its status line long before
+  `notFound()` runs. The page still said "Nothing here" and the API still answered 404;
+  only the HTTP status was wrong. `non-member.spec.ts` asserts the status rather than the
+  copy, which is the only reason it was caught. DECISIONS.md § Things we got wrong.
+- **The seasons archive was the one league URL no spec checked.** Same shape of route as
+  the two that broke, and it broke with them. It is in the 404 list now.
+- **React's hydration runtime contains the string `Chi`** — in `removeChild` and
+  `firstChild`. `hidden-submitters.spec.ts` checks that a member's display name appears
+  nowhere in the page's bytes, and one of the fixture members is called Chi, so the moment
+  the round page started streaming that assertion failed on React's own code. It passes
+  again now that nothing streams on that page, but the collision is latent: a raw
+  substring search for a short name over a whole HTML document will find it in places that
+  are not a leak. Worth knowing before somebody adds a member called Ada to a page that
+  mentions `loadAdapter`.
+- **Lighthouse found the missing favicon independently.** A `/favicon.ico` 404 was the
+  only console error on the deployed site, and the only thing standing between it and 100
+  on Best Practices. `app/icon.svg` was already in this milestone for other reasons.
+- **The sidebar needed 20rem, not 18.** At 18 the invite panel's "Copy invite link"
+  wrapped onto two lines. Found in a screenshot, which is what the screenshots are for.
 
 ---
 

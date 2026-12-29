@@ -1339,6 +1339,47 @@ to wait for Chromium to find that out.
 everything passes. CI is where that is enforced, which is where it was already enforced.
 
 
+### One `PageShell`, two widths, and breakpoints at Tailwind's own `sm` and `lg`
+**Decision:** every page renders into `app/shell.tsx`. `narrow` (`max-w-md`) is for the
+pages that are a single form; `wide` grows `max-w-md` → `sm:max-w-2xl` → `lg:max-w-5xl`,
+and the league and round pages become two columns at `lg`.
+**Alternatives:** leaving the 448px column at every width, which is a defensible design for
+a 3–5 person app; a container-query layout; a full design system.
+**Why:** before M11 the column was written out by hand in eight places, so there was no
+single place a breakpoint could go — the uniformity was an accident, not a decision. One
+shell makes it a decision. `sm` (640) and `lg` (1024) are Tailwind's defaults, which puts a
+768px tablet in the middle band and a 1280px laptop in the top one without inventing
+numbers.
+**Cost:** splitting a page into columns forces a source order, and the league page's is now
+round-panel first, roster second — the reverse of what it was. That is a real change to the
+phone layout, made deliberately: the round is the only thing on the page with a deadline on
+it.
+
+### The app has no `loading.tsx`; pages suspend inside themselves instead
+**Decision:** no route-level `loading.tsx` anywhere. A page awaits its membership check,
+then wraps its slow half in a `<Suspense>` with a skeleton.
+**Why:** a `loading.tsx` wraps its own segment **and every route beneath it** in a Suspense
+boundary, which makes those responses stream. A streamed response has already sent its
+status line by the time `notFound()` runs, so a non-member got `200` with a 404 page inside
+it — SPEC.md § Visibility rule 1 undone by a file in a different directory. See § Things we
+got wrong.
+**Alternatives:** a route group (`app/leagues/(list)/loading.tsx`) to scope the boundary
+away from `[id]`, which works but leaves the trap armed for the next person; or doing the
+membership check in a `layout.tsx`, which renders outside the boundary — correct, but it
+duplicates the authorization decision and costs a second query per request.
+**Cost:** the round page has no loading state at all. Its single read *is* its membership
+check and everything on the page is downstream of it, so there is nothing left to defer.
+
+### Nothing is indexable except `/about`
+**Decision:** `robots: { index: false, follow: false }` in the root layout; `/about`
+overrides it.
+**Why:** SPEC.md § Out of scope rules out discoverable leagues, and the worst case is not a
+league page in a search result — it is `/join/<code>`, which *is* the invite. A default of
+"no" means a route added next milestone is private without anyone remembering.
+**Cost:** Lighthouse scores its SEO category largely on indexability, so every page but
+`/about` sits near 60 there. That is the setting working.
+
+
 ## Things we got wrong
 
 ### Keyed three notifications on "the latest season" and "the current round", and lost two of them
@@ -1781,3 +1822,34 @@ and five specs failed with a timeout pointing at a line that was not the problem
 **The rule:** in Playwright, `isVisible()` and `isEnabled()` are the only methods that do not
 wait, which makes them exactly the wrong tool for "which of these two things happened". Wait
 for a specific outcome, or race the outcomes; never ask.
+
+### Put a `loading.tsx` at `app/leagues/` and turned every private league into a 200
+**What happened:** M11 added route-level loading skeletons, one of them at
+`app/leagues/loading.tsx`. A loading file wraps its own segment **and every route beneath
+it** in a Suspense boundary, so `/leagues/:id` and `/leagues/:id/seasons` began streaming —
+and a streamed response has sent its status line long before the page component finishes.
+`notFound()` could no longer set the status. A signed-in stranger asking for somebody
+else's league got **200 OK** with our "Nothing here" page inside it.
+**Why it was nearly invisible:** the page looked exactly right. The league's name was not
+disclosed, the words on the screen were the 404's own, and every API route still answered
+404. Only the HTTP status was wrong, and only for the pages — which is precisely what
+SPEC.md § Visibility rule 1 is specific about, and precisely what `non-member.spec.ts`
+asserts on rather than asserting on the copy.
+**Worse:** the file that broke it was in a different directory from either page it broke.
+Nothing in `app/leagues/[id]/page.tsx` changed; its `notFound()` was still there, still
+reached, still correct.
+**Fix:** no `loading.tsx` in this app at all. Pages await their membership check and then
+suspend their slow half, which keeps the status open until the gate has decided. The
+seasons archive — the one league URL no spec was checking — is now in the 404 list too.
+**The rule:** in the App Router, `notFound()` sets a status only while the response is
+uncommitted, and *anything* that starts a stream commits it. A security property expressed
+as an HTTP status can be undone by a file that neither mentions it nor sits near it, so the
+test has to assert the status and not the page.
+
+### Shipped a second "round chat is coming in v2" on the league page
+**What happened:** the league page's round panel carried the placeholder, and so did the
+round view. SPEC.md § Out of scope asks for it in the round view; two copies within one
+screen of each other is the same duplication M10 found with the member count, and it
+survived because nothing asserts on a line that is only decoration.
+**Fix:** the round view keeps it; the league panel does not. `/about` says it once more, in
+the "not here yet" list where somebody reading about the app will look.
