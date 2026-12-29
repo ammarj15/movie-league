@@ -1163,7 +1163,27 @@ and SPEC.md § Out of scope keeps it that way.
 - **The 404 is asserted as a status**, not as the words on the page. That distinction is
   what caught the `loading.tsx` defect.
 - `pnpm verify` green, the full Playwright suite green.
-- **Lighthouse against the deployed site**, now that deployment protection is off.
+- **Lighthouse against the deployed site**, now that deployment protection is off. On the
+  M11 preview build, mobile preset, `/sign-in` and `/about` both:
+
+  | Performance | Accessibility | Best Practices | SEO |
+  |---|---|---|---|
+  | 100 | 100 | 100 | 63 |
+
+  Desktop preset on `/about` is the same four numbers. Two of them need their reasons
+  stated rather than admired:
+
+  - **Best Practices was 96 before this milestone**, and the single deduction was a
+    console error: `GET /favicon.ico 404`. There was no icon in the repo at all. Lighthouse
+    found that on its own, before `app/icon.svg` was deployed.
+  - **SEO 63 is two different things stacked.** `/sign-in` is `noindex` because we say so,
+    and will score this in production too. `/about` is not — it opts back in — but Vercel
+    puts `x-robots-tag: noindex` on *preview* deployments at the edge, which overrides the
+    page's own `<meta name="robots" content="index, follow">`. So this number cannot be
+    measured properly until the branch is on production, and only `/about` will move.
+  - Performance's remaining diagnostics are the render-blocking stylesheet (4 KB, 150 ms)
+    and Next's own legacy-JS polyfills. Neither is worth a change: the stylesheet is the
+    page, and the polyfill set is the framework's.
 - **A real league played through one round by real people.** The user's, and the only part
   of this plan that cannot be automated.
 
