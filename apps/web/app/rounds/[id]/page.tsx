@@ -151,9 +151,9 @@ export default async function RoundPage({ params }: { params: Promise<{ id: stri
         {/*
           Null means there is no lineup to show yet, not an empty one -- the API's
           redaction, not a decision taken here. A page that rendered "no films" over a
-          hidden lineup would be its own kind of lie. `!= null` rather than `!== null`
-          because `serialiseRound` also omits the key entirely in the league page's
-          projection, and this page should render nothing in both cases.
+          hidden lineup would be its own kind of lie. `serialiseRound` also omits the
+          key entirely in the league page's projection, which is why `lineup` above
+          collapses both the missing key and the explicit null into one value.
         */}
         {lineup && (
           <Lineup

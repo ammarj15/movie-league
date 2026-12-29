@@ -1093,9 +1093,10 @@ go, and a credits page the TMDB terms require.
 
 Worth saying plainly, because three of the four bullets below were already half-built:
 
-- **Every page is one `max-w-md` column**, written out by hand in eight places. At 375px
-  that is the design; at 1280px it is a phone-width ribbon with 830px of nothing beside
-  it.
+- **Every page is its own hand-written column**, in seven places -- six `max-w-md` and
+  the sign-in form at `max-w-sm`, which nobody had noticed because there was nowhere to
+  notice it from. At 375px that is the design; at 1280px it is a phone-width ribbon with
+  830px of nothing beside it.
 - **There are no route-level states at all.** No `loading.tsx`, no `error.tsx`, no
   `not-found.tsx` — so every `notFound()` in the app renders Next's unstyled black-on-white
   404, and a thrown query renders its unstyled error page. The *in-page* states are good
@@ -1157,8 +1158,8 @@ and SPEC.md § Out of scope keeps it that way.
   never scrolls sideways and that no element inside `<main>` runs past the right edge —
   the second of those catches the child that overflows inside a parent which clips it, and
   so hides the evidence. It also asserts the league page actually *is* two columns above
-  `lg` and one below, by measuring them. A screenshot per page per width goes to
-  `e2e/.results/responsive/`, and the round is walked through watching → voting →
+  `lg` and one below, by measuring them. Eleven pages × three widths = 33 screenshots
+  into `e2e/.results/responsive/`, and the round is walked through watching → voting →
   finalised rather than photographed once, because it has three layouts.
 - **The 404 is asserted as a status**, not as the words on the page. That distinction is
   what caught the `loading.tsx` defect.
@@ -1210,6 +1211,65 @@ and SPEC.md § Out of scope keeps it that way.
   on Best Practices. `app/icon.svg` was already in this milestone for other reasons.
 - **The sidebar needed 20rem, not 18.** At 18 the invite panel's "Copy invite link"
   wrapped onto two lines. Found in a screenshot, which is what the screenshots are for.
+
+### What the pre-review caught
+
+A fresh read-only subagent checked the diff against SPEC.md before this went up. It cleared
+the visibility rules, the architecture rules and the JustWatch attribution, and found
+eleven things. All are fixed:
+
+- **`/about` shipped a doubled title.** The page set `About and credits — Movie League`
+  and the root layout's `template` appended the app's name again, so the tab read
+  `About and credits — Movie League — Movie League`. Caught by reading the built HTML on
+  disk rather than the source, which is the only place it was visible.
+- **The TMDB sentence was on `/about` twice** — once retyped into Credits, once in the
+  footer below it. The same duplication this milestone had already recorded as a mistake
+  with the round-chat placeholder, two sections further up the same file. Credits now
+  renders `<TmdbAttribution />` itself, which is also what SETUP.md § 4 asks for (the
+  logo *and* the sentence, in an About/Credits section), and the footer stands down on
+  that one page.
+- **Nothing enforced "no `loading.tsx`".** The fix for this milestone's headline defect
+  was a convention, and the only thing that would catch a breach is Playwright — a
+  separate command and a separate CI job. `tests/no-route-loading.test.ts` walks `app/`
+  the way `client-boundary.test.ts` walks imports, so `pnpm verify` now fails on a
+  loading file before a build is ever made. Proven by adding one back and watching it go
+  red.
+- **The overflow check never looked at the header or the footer.** It iterated `main *`,
+  and the two elements this milestone added are siblings of `<main>`. It walks the whole
+  body now.
+- **`/join/[code]` was photographed at no width**, though the diff changed it. Its refusal
+  branch is in the spec's page list now — the branch worth having, since a code this
+  viewer could redeem would redirect them into a league they are already in.
+- **Two comments described code that is no longer there**: one in the responsive spec
+  still named `loading.tsx`, the file this milestone deleted on purpose, and one on the
+  round page still explained a `!= null` the refactor had replaced.
+- **"Eight places" was seven**, and one of the seven was `max-w-sm`, not `max-w-md` — so
+  the column this milestone set out to unify was not even uniform. Both PLAN.md and
+  `shell.tsx` said otherwise.
+- **`TmdbAttribution` still took a `className`** whose last caller the diff had removed.
+- **The `/about` `noindex` override was claimed but not shown run.** It is now: `curl` on
+  the deployed preview returns `<meta name="robots" content="index, follow"/>` for
+  `/about` and `noindex, nofollow` elsewhere. Vercel's edge still stamps `x-robots-tag:
+  noindex` over the top of it on preview deployments, which is why the Lighthouse SEO
+  number still cannot be read there.
+
+### Known, and left alone
+
+- **`error.tsx` and `global-error.tsx` are rendered by no test.** Driving them means
+  making a query fail on purpose, and the only ways to do that are a test-only failure
+  path in production code or a fixture that kills Postgres mid-run. The first is the
+  thing CLAUDE.md's "no authentication bypass anywhere in the repo" rules out by
+  analogy; the second makes every later spec in a single-worker run depend on a database
+  coming back. So they are reviewed and not proven, and that is said here rather than
+  implied by a green suite.
+- **`/join/[code]` has no loading state either**, for the round page's reason: it awaits
+  `resolveJoin` to decide whether to `redirect` an existing member into the league, and a
+  redirect has to be decided before anything is sent.
+- **A raw substring search for a short display name over a whole HTML document is
+  fragile.** `hidden-submitters.spec.ts` does one, and React's hydration runtime contains
+  `Chi` inside `removeChild`. It passes today because the round page does not stream. The
+  test is right about what it wants and was not touched; the note is here so the next
+  person to see it fail looks at `firstChild` before looking for a leak.
 
 ---
 

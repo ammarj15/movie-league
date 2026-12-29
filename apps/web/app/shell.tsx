@@ -5,9 +5,10 @@ import { TmdbAttribution } from './tmdb-attribution'
 /**
  * The frame every page renders into.
  *
- * Until M11 each page wrote its own `<main className="mx-auto ... max-w-md ...">`, eight
- * times over, which is how the app ended up with one 448px column at every width: there
- * was no single place a breakpoint could be added. There is now.
+ * Until M11 each page wrote its own `<main className="mx-auto ... max-w-md ...">`, seven
+ * times over -- six at `max-w-md` and the sign-in form at `max-w-sm`, which is the shape
+ * of the problem: there was no single place a breakpoint could be added, and no single
+ * place to notice that one of the seven already disagreed. There is now.
  *
  * **Source order is the mobile order**, in every page that uses this. The wide layouts
  * are a grid placed over the same children, not a second arrangement of them -- so the
@@ -32,11 +33,21 @@ const widths = {
 export function PageShell({
   width = 'wide',
   centred = false,
+  footerAttribution = true,
   children,
 }: {
   width?: keyof typeof widths
   /** Vertically centre the content, for the short pages that are one form. */
   centred?: boolean
+  /**
+   * Whether the footer carries the TMDB notice.
+   *
+   * True everywhere but `/about`, which renders the same component inside its Credits
+   * section -- the place TMDB's terms actually name. Two copies of one sentence within
+   * a phone's height is the duplication M10 found with the member count and M11 found
+   * with the round-chat placeholder; this is the third, caught before it shipped.
+   */
+  footerAttribution?: boolean
   children: ReactNode
 }) {
   return (
@@ -51,7 +62,7 @@ export function PageShell({
         {children}
       </main>
 
-      <SiteFooter width={width} />
+      <SiteFooter width={width} attribution={footerAttribution} />
     </div>
   )
 }
@@ -83,13 +94,13 @@ function SiteHeader() {
  * is the one position that cannot be forgotten by a page added later, and it keeps the
  * logo below our own content, which is the other thing those terms ask for.
  */
-function SiteFooter({ width }: { width: keyof typeof widths }) {
+function SiteFooter({ width, attribution }: { width: keyof typeof widths; attribution: boolean }) {
   return (
     <footer className="border-ink/10 mt-8 border-t">
       <div
         className={`mx-auto flex w-full flex-col gap-3 px-5 py-6 ${widths[width]} sm:flex-row sm:items-end sm:justify-between`}
       >
-        <TmdbAttribution />
+        {attribution ? <TmdbAttribution /> : <span />}
         <Link href="/about" className="text-xs underline underline-offset-4 opacity-70">
           About and credits
         </Link>

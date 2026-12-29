@@ -11,6 +11,7 @@ import {
   watchingDays,
 } from '@movie-league/core'
 import { PageShell } from '@/app/shell'
+import { TmdbAttribution } from '@/app/tmdb-attribution'
 
 /**
  * What this is, how it scores, and who the data belongs to.
@@ -27,7 +28,9 @@ import { PageShell } from '@/app/shell'
  * is the usual fate of a page like this.
  */
 export const metadata: Metadata = {
-  title: 'About and credits — Movie League',
+  // The root layout appends ` — Movie League`. Saying it here as well shipped
+  // "About and credits — Movie League — Movie League" into the title bar.
+  title: 'About and credits',
   description: 'What Movie League is, how a round scores, and where the film data comes from.',
   // The one page that overrides the root layout's blanket `noindex`. It describes the
   // app and carries no league data; everything else in here is private by default.
@@ -36,7 +39,10 @@ export const metadata: Metadata = {
 
 export default function AboutPage() {
   return (
-    <PageShell width="narrow">
+    // The TMDB notice is in the Credits section below, which is where their terms ask
+    // for it. The footer renders the same logo and the same sentence on every other
+    // page; here it would be the second copy within one screen.
+    <PageShell width="narrow" footerAttribution={false}>
       <div>
         <h1 className="text-2xl font-semibold tracking-tight">About Movie League</h1>
         <p className="mt-2 text-sm opacity-80">
@@ -117,8 +123,16 @@ export default function AboutPage() {
           >
             TMDB
           </a>
-          . This product uses the TMDB API but is not endorsed or certified by TMDB.
+          .
         </p>
+
+        {/*
+          The approved logo and the exact sentence, in an About/Credits section, less
+          prominent than our own branding -- which is all four things TMDB's terms ask
+          for. See SETUP.md § 4. Rendered rather than retyped, so there is one copy of
+          that sentence in the repo and it cannot drift from the one in the footer.
+        */}
+        <TmdbAttribution />
         <p className="text-sm opacity-80">
           Where a film is streaming comes from{' '}
           <a

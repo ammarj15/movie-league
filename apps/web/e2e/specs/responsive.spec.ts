@@ -9,9 +9,9 @@
  * **The overflow check is the valuable half.** A page that scrolls sideways on a phone
  * is the most common mobile defect there is, it is invisible in a screenshot taken at
  * desktop width, and it is trivially machine-checkable: the document may never be wider
- * than the window. Asserted on `<main>`'s descendants as well as on the document,
- * because an element 40px past the right edge inside a container that clips it is still
- * broken -- it is just broken quietly.
+ * than the window. Asserted element by element as well as on the document, because an
+ * element 40px past the right edge inside a container that clips it is still broken --
+ * it is just broken quietly.
  *
  * **The screenshots are the milestone's evidence**, not decoration. M11's verification
  * asks for screenshots at all three widths for every page, so the run writes one per
@@ -82,6 +82,10 @@ test('every page fits, and uses the width it is given', async ({ browser }) => {
         ['seasons', `/leagues/${league.id}/seasons`],
         ['round-watching', `/rounds/${round.id}`],
         ['join', '/join'],
+        // The invite landing's refusal branch. A code this viewer could actually redeem
+        // would redirect them into the league -- they are already a member of the only
+        // one in this spec -- so the page worth photographing is the one that says no.
+        ['join-bad-code', '/join/ZZZZZZ'],
         ['about', '/about'],
         // A uuid that is well formed and belongs to nobody, which is what the 404 page
         // is for. SPEC.md § Visibility rule 1: a league you are not in answers exactly
@@ -162,8 +166,9 @@ const contextFor = (width: Width) => ({
 /** Go there, wait for it to be the page rather than its skeleton, check it, keep it. */
 async function shoot(page: Page, width: Width, name: string, path: string) {
   await page.goto(path)
-  // The heading is the signal that the awaited server work is done and `loading.tsx`
-  // has been replaced. A screenshot taken before it would be of the skeleton.
+  // The heading is the signal that the page's awaited work is done. On the two pages
+  // that suspend their slow half, it is also what says the skeleton has been replaced
+  // by the thing it stood in for -- a screenshot taken before it would be of grey bars.
   await expect(page.getByRole('heading').first()).toBeVisible()
 
   await expectNoSidewaysScroll(page, `${name} at ${width.label}`)
@@ -249,7 +254,10 @@ async function expectNoSidewaysScroll(page: Page, what: string) {
     const root = document.documentElement
     const guilty: { tag: string; text: string; right: number }[] = []
 
-    for (const element of document.querySelectorAll('main *')) {
+    // Everything the body holds, not just `<main>`'s descendants. The header and the
+    // footer M11 added are siblings of `<main>`, so the first version of this checked
+    // the one part of the page this milestone had not changed.
+    for (const element of document.body.querySelectorAll('*')) {
       const box = element.getBoundingClientRect()
       if (box.width === 0 && box.height === 0) continue
       if (box.right > root.clientWidth + 1) {
