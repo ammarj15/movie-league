@@ -256,6 +256,20 @@ Generate `CRON_SECRET` with `openssl rand -hex 32`. It's the bearer token protec
 
 5. Under **Settings → Domains**, add your domain and follow the DNS instructions.
 
+6. Under **Settings → Deployment Protection**, turn **Vercel Authentication off for
+   production**. It is on by default, and what it protects is the whole site: every visitor
+   is sent to Vercel's own SSO before a byte of the app is served. Nobody without a Vercel
+   account on this project can sign in, join a league, or open an invite link while it is
+   on — and an audit tool pointed at the URL is auditing Vercel's login page, not ours.
+   Leave it **on for previews**, which is what it is actually for.
+
+   The app's own guard is unaffected: every page redirects to `/sign-in`, every API route
+   checks league membership, and `/api/internal/tick` has its own bearer token.
+
+   Note that Vercel adds `x-robots-tag: noindex` to preview deployments at the edge. That
+   overrides `/about`'s `index, follow`, so the SEO half of a Lighthouse run against a
+   preview URL means nothing; run it against production.
+
 **Stay on the Hobby plan.** Note that Hobby caps cron jobs at once per day with
 hour-granularity timing, which is why the scheduler lives in Supabase instead — see step 8.
 
