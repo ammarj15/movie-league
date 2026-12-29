@@ -87,14 +87,23 @@ const underscoreMeansDeliberate = {
 }
 
 /**
- * `scripts/` runs under Node directly, not through a bundler or Next, so `process`,
- * `console` and the WHATWG globals are real and available. Everything else lints as a
- * browser-or-anywhere file by default, which is why they have to be named.
+ * A `scripts/` directory runs under Node directly, not through a bundler or Next, so
+ * `process`, `console`, timers and the WHATWG globals are real and available. Everything
+ * else lints as a browser-or-anywhere file by default, which is why they have to be
+ * named.
+ *
+ * Matched anywhere rather than at the root alone: `packages/db/scripts/` holds the
+ * pooler check, which has to live beside the driver it imports.
  */
 const nodeScripts = {
-  files: ['scripts/**/*.mjs'],
+  files: ['**/scripts/**/*.mjs'],
   languageOptions: {
-    globals: { process: 'readonly', console: 'readonly', URL: 'readonly' },
+    globals: {
+      process: 'readonly',
+      console: 'readonly',
+      URL: 'readonly',
+      setTimeout: 'readonly',
+    },
   },
 }
 

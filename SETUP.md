@@ -104,13 +104,26 @@ MIGRATION_DATABASE_URL=
 
 | Variable | Which string | Why |
 |---|---|---|
-| `DATABASE_URL` | **Transaction pooler**, `aws-N-<region>.pooler.supabase.com:6543` | What the app uses at runtime. Vercel is serverless, so connections are many and short-lived, which is exactly what transaction mode is for. The code sets `prepare: false` because transaction mode does not support prepared statements. |
+| `DATABASE_URL` | **Transaction pooler**, `aws-N-<region>.pooler.supabase.com:6543` | What the app uses at runtime. Vercel is serverless, so connections are many and short-lived, which is exactly what transaction mode is for. It is also why the app talks to it through **node-postgres** rather than postgres-js — see below. |
 | `MIGRATION_DATABASE_URL` | **Session pooler**, `aws-N-<region>.pooler.supabase.com:5432` | `drizzle-kit` needs a real session, which transaction mode can't give it. |
 
 **Do not use the direct connection** (`db.<project-ref>.supabase.co:5432`), which the
 dashboard still shows first. It is **IPv6-only** without the paid IPv4 add-on, so it works
 from a home machine and fails from Vercel and GitHub Actions. Both pooler hostnames are IPv4
 on every plan. Note the pooler username is `postgres.<project-ref>`, not `postgres`.
+
+**The transaction pooler cannot take pipelined queries, and that dictates the driver.**
+postgres-js — the obvious choice, and the one every Supabase example shows — writes
+concurrent queries onto one connection before either has answered. Supavisor never answers
+the second, nothing errors, and whatever was waiting waits forever. In production that was a
+page that read the database from two `<Suspense>` boundaries: it hung until Vercel killed the
+function at 300 seconds, with no error anywhere. The app uses **node-postgres**, which queues
+per connection instead. DECISIONS.md § Things we got wrong has the measurements.
+
+Nothing in `pnpm verify` or `pnpm e2e` can catch a regression here — they run on PGlite and
+on a Postgres of their own, neither behind a pooler. **`pnpm check:pooler`** fires concurrent
+queries at whatever `DATABASE_URL` names and reports what answers. Run it after changing the
+driver, the pool size, or the connection string.
 
 5. **Create the tables.** From the repo root, with `apps/web/.env.local` filled in:
 
