@@ -1,5 +1,5 @@
 import { maxSeasonRounds, validatePrompt } from '@movie-league/core'
-import { getSeason, getSeasonLeagueId, SeasonError, setPlannedPrompts } from '@movie-league/db'
+import { getSeason, getSeasonLeagueId, setPlannedPrompts } from '@movie-league/db'
 import { getDb } from '@/lib/db'
 import {
   badRequest,
@@ -102,19 +102,25 @@ export async function PATCH(request: Request, context: Context): Promise<Respons
     return badRequestFrom(error)
   }
 
-  try {
-    const updated = await setPlannedPrompts(getDb(), id, prompts, expected as string[])
-    return ok({ season: serialiseSeason(updated) })
-  } catch (error) {
-    // The compare-and-swap lost. 409 rather than 400: nothing about the request was
-    // malformed, the season simply moved on underneath it. The client's answer is to
-    // reload and look at what is actually queued now -- which it cannot be told here,
-    // because telling it would invite a retry that overwrites the same way.
-    if (error instanceof SeasonError) {
-      return conflict('prompts_moved_on', 'The rounds ahead changed. Reload and try again.')
-    }
-    throw error
+  const result = await setPlannedPrompts(getDb(), id, prompts, expected as string[])
+
+  // Four outcomes, each with its own answer. They come back as a result rather than as
+  // exceptions because three of them are ordinary states a client has to render
+  // differently -- and because catching one error class for all of them meant a season
+  // deleted under the request was reported as "the rounds ahead changed", a sentence
+  // about something that did not happen.
+  if (result.outcome === 'no_such_season') return notFound()
+  if (result.outcome === 'season_over') {
+    return conflict('season_over', 'This season has finished.')
   }
+  if (result.outcome === 'moved_on') {
+    // The compare-and-swap lost. 409 rather than 400: nothing about the request was
+    // malformed, the season simply moved on underneath it. Reload rather than retry --
+    // a retry would carry the same stale list and overwrite the same way.
+    return conflict('prompts_moved_on', 'The rounds ahead changed. Reload and try again.')
+  }
+
+  return ok({ season: serialiseSeason(result.season) })
 }
 
 /**

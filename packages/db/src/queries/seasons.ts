@@ -191,6 +191,22 @@ export async function getRunningSeason(db: Db, leagueId: string): Promise<Season
 }
 
 /**
+ * What a call to `setPlannedPrompts` did.
+ *
+ * A result rather than three exception types, which is `FinaliseOutcome`'s shape in
+ * `results.ts` and for the same reason: all four of these are ordinary answers a caller
+ * has to render differently, and only one of them is success. Throwing `SeasonError` for
+ * every one of them made a route catch the class and guess -- so a season deleted under
+ * a request came back as "the rounds ahead changed", which is a sentence about something
+ * that did not happen.
+ */
+export type SetPlannedPromptsResult =
+  | { readonly outcome: 'saved'; readonly season: SeasonRow }
+  | { readonly outcome: 'moved_on' }
+  | { readonly outcome: 'season_over' }
+  | { readonly outcome: 'no_such_season' }
+
+/**
  * Rewrite a season's queue of prompts for rounds that do not exist yet.
  *
  * The whole queue at once rather than one entry, because that is the edit a
@@ -201,7 +217,7 @@ export async function getRunningSeason(db: Db, leagueId: string): Promise<Season
  * **Only the unwritten rounds.** A round that exists has its own `prompt` column and is
  * changed through `setPrompt`, which rebases its timestamps; this touches nothing that
  * has a round, so it cannot rewrite the question a member has already submitted an
- * answer to. The route is what checks that the season is still running.
+ * answer to.
  */
 export async function setPlannedPrompts(
   db: Db,
@@ -223,30 +239,36 @@ export async function setPlannedPrompts(
    * round. So the caller sends what it believes is there, and a mismatch is refused.
    */
   expected: readonly string[],
-): Promise<SeasonRow> {
+): Promise<SetPlannedPromptsResult> {
   return db.transaction(async (tx) => {
     const [current] = await tx
-      .select({ plannedPrompts: seasons.plannedPrompts })
+      .select({ plannedPrompts: seasons.plannedPrompts, status: seasons.status })
       .from(seasons)
       .where(eq(seasons.id, seasonId))
       .for('update')
       .limit(1)
-    if (!current) throw new SeasonError('no such season')
+    if (!current) return { outcome: 'no_such_season' as const }
+
+    // Re-checked HERE, under the lock, and not only in the route. The route reads the
+    // season in a different transaction, so a season ending in between would let a
+    // queue be written onto a finished one -- the same check-then-write hazard
+    // `endSeasonEarly` re-derives its phases under a lock to avoid. The empty-queue
+    // case is the one that slips past the compare-and-swap below, since `[]` still
+    // matches `[]` after `endSeasonRow` has blanked it.
+    if (current.status !== null) return { outcome: 'season_over' as const }
 
     const same =
       current.plannedPrompts.length === expected.length &&
       current.plannedPrompts.every((one, at) => one === expected[at])
-    if (!same) {
-      throw new SeasonError('the rounds ahead changed while you were editing them')
-    }
+    if (!same) return { outcome: 'moved_on' as const }
 
     const [season] = await tx
       .update(seasons)
       .set({ plannedPrompts: [...prompts] })
       .where(eq(seasons.id, seasonId))
       .returning()
-    if (!season) throw new SeasonError('no such season')
+    if (!season) return { outcome: 'no_such_season' as const }
 
-    return season
+    return { outcome: 'saved' as const, season }
   })
 }

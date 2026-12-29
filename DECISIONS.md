@@ -2072,13 +2072,30 @@ all of them.
 
 **The fix is an ordering, not a lock removed.** `finaliseRound` now reads the round's
 `season_id` without a lock — used for nothing but deciding which season row to take — then
-locks the season, then locks the round. The package's order is `seasons → rounds`
-everywhere. `castBallot` never locks a season at all, so putting one above the round lock
-closes a cycle rather than opening one, and the pairing M8 cared about is untouched.
+locks the season, then locks the round. `castBallot` never locks a season at all, so
+putting one above the round lock closes a cycle rather than opening one, and the pairing
+M8 cared about is untouched.
+
+**And the first version of this fix only moved the cycle**, which the review of the review
+caught. `cancelRound` locks the round and then calls `appendRoundRow`, which INSERTs a row
+carrying `rounds.season_id` — and Postgres takes `FOR KEY SHARE` on the parent `seasons`
+row to enforce that foreign key. `FOR KEY SHARE` conflicts with `FOR UPDATE`. So
+`cancelRound`'s real order was `rounds → seasons` with **nothing in the source naming the
+second lock**, and seasons-first `finaliseRound` now deadlocked against *it* instead of
+against `endSeasonEarly`. `cancelRound` takes the season up front too now, and the lock its
+insert needs is then already held.
+
+The audit that found it is worth keeping: every transaction in `packages/db` takes
+`leagues → seasons → rounds → submissions/votes`, with `league_members → leagues` on the
+roster side, which never meets the first chain. `setPrompt` and `extendDeadline` lock
+rounds alone and insert nothing, so they are not in the cycle despite looking like
+`cancelRound`.
 
 **The rule:** a lock order is a property of the whole package, and a function that takes
-one new lock has changed it. There was no written order to check this against, which is why
-it was available to be got wrong; there is one now.
+one new lock has changed it — *including the locks nobody wrote down.* An `INSERT` of a
+child row takes a lock on its parent, so a foreign key is a lock-ordering constraint that
+does not appear in the source. There was no written order to check this against, which is
+why it was available to be got wrong twice; there is one now.
 
 ### Let a stale page overwrite the prompt queue
 
@@ -2101,7 +2118,22 @@ rendered with, not its draft — and `setPlannedPrompts` refuses inside the tran
 stored array has moved. A lost swap is `409 prompts_moved_on`, telling the member to reload,
 because a retry that silently re-sent would overwrite in exactly the same way.
 
-**The rule:** a row lock protects a value between a read and a write *in one transaction*. It
-says nothing about a value a human has been looking at since a page render. Whole-object
-writes from a form need a version, and "the thing you were shown" is the cheapest one
-available when the object is small.
+**And the first version of that fix did not work either**, for a reason that is worth more
+than the fix: `RoundsAhead` seeded its draft from the prop with `useState`, whose
+initialiser runs once. Five components on the league page call `router.refresh()`, and a
+refresh re-renders with a *new* `prompts` prop while the draft survives — so the form held
+the old list and sent a *fresh* `expectedPrompts` beside it. The swap compared new against
+new, matched, and wrote the stale draft back. The guard was defeated by the component it
+was guarding, and the server could not see it, because the client had handed it a correct
+answer to the wrong question.
+
+The component is now keyed on the queue's contents, so a queue that moves remounts it and
+reseeds the draft from what the server actually holds. A queue that has not moved keeps the
+same key, so typing survives every refresh that did not invalidate it.
+
+**The rules.** A row lock protects a value between a read and a write *in one transaction*.
+It says nothing about a value a human has been looking at since a page render; whole-object
+writes from a form need a version, and "the thing you were shown" is the cheapest one when
+the object is small. And a compare-and-swap is only as good as the freshness of **both**
+halves — sending a current `expected` alongside a stale payload is worse than sending
+neither, because it converts a detectable conflict into a silent overwrite.

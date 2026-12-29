@@ -456,6 +456,40 @@ export async function cancelRound(
   now: Date,
 ): Promise<{ cancelled: RoundRow; replacement: RoundRow }> {
   return db.transaction(async (tx) => {
+    /**
+     * **The season first, which is this package's lock order -- and the reason it is
+     * not obvious here is that the second lock is invisible.**
+     *
+     * This function locks the round and then calls `appendRoundRow`, which INSERTs a
+     * row carrying `rounds.season_id`. Postgres takes `FOR KEY SHARE` on the parent
+     * `seasons` row to enforce that foreign key, and `FOR KEY SHARE` conflicts with
+     * `FOR UPDATE`. So the real order here was rounds -> seasons, with nothing in the
+     * source naming the second lock at all.
+     *
+     * That inverted `endSeasonEarly` and `appendRound`, and it inverted `finaliseRound`
+     * the moment the prompt queue moved that to seasons-first -- a `40P01` between a
+     * commissioner cancelling a round and any lazy finalisation, which fires from a
+     * GET. Taking the season up front makes the order the same everywhere, and the lock
+     * the insert needs is then already held.
+     *
+     * The `season_id` is read unlocked, purely to find the row to lock:
+     * `rounds.season_id` is never updated anywhere in this package, so it cannot change
+     * underneath us.
+     */
+    const [owner] = await tx
+      .select({ seasonId: rounds.seasonId })
+      .from(rounds)
+      .where(eq(rounds.id, roundId))
+      .limit(1)
+    if (!owner) throw new RoundError('no such round')
+
+    await tx
+      .select({ id: seasons.id })
+      .from(seasons)
+      .where(eq(seasons.id, owner.seasonId))
+      .for('update')
+      .limit(1)
+
     const [found] = await tx
       .select({ round: rounds, timeZone: leagues.timeZone })
       .from(rounds)

@@ -76,6 +76,27 @@ strategic down-ranking of the leader. Test it at the API level, on raw JSON.
 - Before the user reviews a milestone, have a fresh read-only subagent check the changes
   against `SPEC.md` and report gaps.
 
+## Pushing and pull requests
+
+You may push branches and open PRs yourself, without asking each time. The standing
+conditions, all of which must hold first:
+
+- `pnpm verify` green, and Playwright green when the change touches anything a browser
+  renders. Pasted output, not "should pass".
+- A fresh read-only subagent has reviewed the diff against `SPEC.md` and its findings have
+  been fixed or explicitly recorded as accepted.
+- `SPEC.md`, `PLAN.md` and `DECISIONS.md` updated where the change makes them wrong.
+- **Never push to `main`.** Branch, push, open a PR, and let CI and the user merge it.
+
+Two things still need asking, because neither is undone by closing a PR:
+
+- **Applying a migration to the live database.** Say what the migration does and what
+  breaks if code and schema land out of order.
+- **Anything that mails real people, rotates a credential, or changes a deployment
+  setting.**
+
+If a condition above cannot be met, push nothing and say which one and why.
+
 ## Working style
 
 - Keep `DECISIONS.md` current: each major choice, the alternatives, the tradeoffs, and

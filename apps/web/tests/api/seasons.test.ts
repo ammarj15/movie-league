@@ -9,7 +9,14 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { asUser, atTime, getRequest, jsonRequest, params, read, state } from '../support/state'
 import { createTestDb, type TestDb } from '@movie-league/db/testing'
-import { createLeague, joinLeague, kickMember, profiles, type RoundRow } from '@movie-league/db'
+import {
+  createLeague,
+  endSeasonEarly,
+  joinLeague,
+  kickMember,
+  profiles,
+  type RoundRow,
+} from '@movie-league/db'
 
 import { POST as startSeasonRoute } from '@/app/api/leagues/[id]/seasons/route'
 import { GET as leagueRoute } from '@/app/api/leagues/[id]/route'
@@ -236,6 +243,26 @@ describe('PATCH /api/seasons/:id', () => {
     )
 
     expect(status).toBe(400)
+  })
+
+  it('refuses a write onto a season that ended, checked under the lock', async () => {
+    // The route reads the season in one transaction and `setPlannedPrompts` writes in
+    // another, so the status is re-derived under the row lock rather than trusted from
+    // the earlier read. The empty-queue case is the one that would otherwise slip past
+    // the compare-and-swap, since `[]` still matches `[]` after a finished season has
+    // had its queue blanked.
+    // Ended through the real query rather than by writing the column, so the test
+    // cannot pass against a status this app would never actually produce. Round 1 is
+    // `submitting` with no films, which is a phase SPEC.md lets a season end from.
+    const seasonId = await runningSeason([])
+    await endSeasonEarly(harness.db, seasonId, state.clock.now())
+
+    const { status, body } = await patchSeason(seasonId, {
+      expectedPrompts: [],
+      plannedPrompts: ['too late'],
+    })
+    expect(status).toBe(409)
+    expect(body).toMatchObject({ error: 'season_over' })
   })
 
   it('refuses a plan longer than a season can run', async () => {
