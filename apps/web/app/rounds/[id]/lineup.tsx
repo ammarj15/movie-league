@@ -61,6 +61,7 @@ export function Lineup({
   films,
   canReact,
   revealed,
+  columns,
 }: {
   roundId: string
   films: readonly LineupFilmView[]
@@ -74,6 +75,14 @@ export function Lineup({
    * which is a fact about the submission minimum and not about this component.
    */
   revealed: boolean
+  /**
+   * Whether the lineup has the page's width to itself.
+   *
+   * `beside` is the round page's two-column layout, where this sits in half of it; the
+   * column there is narrower than the whole shell is on a tablet, so the two-up that
+   * fits 768 would not fit it.
+   */
+  columns: 'alone' | 'beside'
 }) {
   return (
     <section className="flex flex-col gap-4">
@@ -86,13 +95,19 @@ export function Lineup({
       </div>
 
       {/*
-        One card per row on a phone, two across the middle band, and back to one inside
-        the round page's left-hand column at `lg` -- that column is narrower than the
-        whole shell is at `sm`, so the same two-up that fits a tablet would not fit it.
-        A grid rather than a flex column because the cards are different heights and a
-        grid row is as tall as its tallest cell, which is what keeps the two sides level.
+        One card per row on a phone and two across the middle band, whatever else is on
+        the page. At `lg` it depends on whether anything else is: three across when the
+        films have the width, one when they are in half of it.
+
+        A grid rather than a flex column because the cards are different heights, and a
+        grid row is as tall as its tallest cell -- which is what keeps the rows level
+        instead of letting a long synopsis stagger the one beside it.
       */}
-      <ul className="grid gap-4 sm:grid-cols-2 lg:grid-cols-1">
+      <ul
+        className={`grid gap-4 sm:grid-cols-2 ${
+          columns === 'alone' ? 'lg:grid-cols-3' : 'lg:grid-cols-1'
+        }`}
+      >
         {films.map((entry) => (
           <li key={entry.submissionId}>
             <FilmCard roundId={roundId} entry={entry} canReact={canReact} />

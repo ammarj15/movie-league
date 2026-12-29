@@ -19,6 +19,14 @@ import { SubmissionPanel } from './submission-panel'
  * phase a member reads here and the phase the API will enforce against their next
  * request cannot disagree -- including the redaction, since the lineup rendered below
  * is the one the API built and not a second reading of the same rows.
+ *
+ * **No loading state, and nothing to suspend.** The league pages show their shell while
+ * a slower query runs behind a `<Suspense>`; this page cannot, because its one read is
+ * also its membership check. Everything below -- the phase, the lineup, the redaction,
+ * which of the three layouts to use -- is downstream of the call that decides whether
+ * this member may see the round at all, and that call has to finish before a single byte
+ * can be sent. A `loading.tsx` would send those bytes early and turn the `notFound()`
+ * below into a 200; see `app/skeleton.tsx`.
  */
 export default async function RoundPage({ params }: { params: Promise<{ id: string }> }) {
   const userId = await getSessionUserId()
@@ -39,9 +47,8 @@ export default async function RoundPage({ params }: { params: Promise<{ id: stri
   // that has closed still sees what they ranked, or that they did not vote.
   const votingHasStarted = phase !== 'watching'
 
-  // Both the second column and the condition for having one. Hoisted so the layout and
-  // the thing it lays out cannot disagree -- and as a value rather than a boolean, so
-  // the check that decides the grid is the same one that narrows the type below.
+  // As a value rather than a boolean, so the check that decides the layout is the same
+  // one that narrows the type where the lineup is rendered.
   const lineup = view.lineup ?? null
 
   // Built here rather than fetched from `/api/rounds/:id/results`, for the reason
@@ -49,6 +56,24 @@ export default async function RoundPage({ params }: { params: Promise<{ id: stri
   // go through the same builder, so neither can redact differently from the other.
   // Null until the round finalises -- the gate is inside `buildResults`.
   const results = await buildResults(getDb(), round.id, phase)
+
+  /**
+   * Whether this round has two things to show at once.
+   *
+   * Three layouts, decided by what the phase actually puts on the page rather than by
+   * the phase itself:
+   *
+   * - **Taking films, or not open yet.** No lineup. One narrow centred column, because a
+   *   search box 1024px wide is harder to use than one at 672.
+   * - **Watching.** A lineup, and one line of text above it. One full-width column, with
+   *   the films three across -- the first version put that line in a column of its own
+   *   and left the other half of a 1280px screen empty, which read as a page that had
+   *   failed to load.
+   * - **Voting, or finalised.** A ballot or a results table *and* the films. Two columns:
+   *   the ranked list and the arithmetic on the left, the cards on the right.
+   */
+  const sideBySide =
+    lineup !== null && (results !== null || (votingHasStarted && view.ballot != null))
 
   return (
     <PageShell>
@@ -68,26 +93,20 @@ export default async function RoundPage({ params }: { params: Promise<{ id: stri
       </div>
 
       {/*
-        One column below `lg`, two above it: what this member does about the round on
-        the left, the films themselves on the right. The division is the page's own --
-        the left is a form or a ballot or a table of scores, all of which read better
-        narrow, and the right is a stack of cards that does not.
-
-        The source order is the phone's, top to bottom, so the single column is
-        unchanged and the suite that drives it at 375px is still driving the real page.
-
-        Two columns only while there is a lineup to put in the second one. A round still
-        taking films has one panel on it, and half a page of nothing beside a search box
-        reads as a page that failed to load rather than as a layout.
+        The source order is the phone's, top to bottom, in all three layouts, so the
+        single column is unchanged and the suite that drives it at 375px is still
+        driving the real page. See `sideBySide` above for which is which and why.
       */}
       <div
         className={
-          lineup
+          sideBySide
             ? 'flex flex-col gap-8 lg:grid lg:grid-cols-2 lg:items-start lg:gap-10'
             : 'flex flex-col gap-8'
         }
       >
-        <div className="flex flex-col gap-8">
+        <div
+          className={`flex flex-col gap-8 ${lineup === null ? 'mx-auto w-full lg:max-w-2xl' : ''}`}
+        >
           {phase === 'submitting' ? (
             <SubmissionPanel round={view} />
           ) : (
@@ -142,6 +161,9 @@ export default async function RoundPage({ params }: { params: Promise<{ id: stri
             films={lineup}
             canReact={canRecordWatch(phase)}
             revealed={submittersAreVisible(phase)}
+            // Three across when the films have the page to themselves, one when they
+            // are sharing it with a ballot.
+            columns={sideBySide ? 'beside' : 'alone'}
           />
         )}
       </div>

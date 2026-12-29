@@ -1,5 +1,6 @@
 import Link from 'next/link'
 import { notFound, redirect } from 'next/navigation'
+import { Suspense } from 'react'
 import { getLeagueForMember, listSeasons, resolveCurrentRound } from '@movie-league/db'
 import { getSessionUserId } from '@/lib/auth'
 import { getDb } from '@/lib/db'
@@ -7,6 +8,7 @@ import { now } from '@/lib/clock'
 import { isUuid } from '@/lib/api/respond'
 import { buildStandings } from '@/lib/api/standings'
 import { PageShell } from '@/app/shell'
+import { ListSkeleton, Loading } from '@/app/skeleton'
 import { Leaderboard } from '../leaderboard'
 
 /**
@@ -36,19 +38,6 @@ export default async function SeasonsPage({ params }: { params: Promise<{ id: st
   // rendered "you are not a member of Thursday Film Club" would confirm it exists.
   if (!league) notFound()
 
-  // For its side effect, as the league page's call is: a read that needs results
-  // finalises a round whose voting has closed, so the archive cannot be staler than
-  // the page that links to it.
-  await resolveCurrentRound(getDb(), league.id, now())
-
-  const seasons = await listSeasons(getDb(), league.id)
-  const tables = await Promise.all(
-    seasons.map(async (season) => ({
-      season,
-      standings: await buildStandings(getDb(), season),
-    })),
-  )
-
   return (
     <PageShell>
       <div>
@@ -61,16 +50,53 @@ export default async function SeasonsPage({ params }: { params: Promise<{ id: st
         <h1 className="mt-3 text-2xl font-semibold tracking-tight">Seasons</h1>
       </div>
 
-      {tables.length === 0 && (
-        <p className="text-sm opacity-70">This league has not played a season yet.</p>
-      )}
+      {/*
+        Suspended rather than awaited, so the league's name is on screen while a table
+        per season is built behind it. A `loading.tsx` would do the same thing for the
+        whole segment -- and would turn the `notFound()` above into a 200, because the
+        response would already have been sent. See `app/skeleton.tsx`.
+      */}
+      <Suspense
+        fallback={
+          <Loading>
+            <ListSkeleton />
+            <ListSkeleton />
+          </Loading>
+        }
+      >
+        <Tables leagueId={league.id} />
+      </Suspense>
+    </PageShell>
+  )
+}
 
+/** One table per season this league has played, newest first. */
+async function Tables({ leagueId }: { leagueId: string }) {
+  // For its side effect, as the league page's call is: a read that needs results
+  // finalises a round whose voting has closed, so the archive cannot be staler than the
+  // page that links to it.
+  await resolveCurrentRound(getDb(), leagueId, now())
+
+  const seasons = await listSeasons(getDb(), leagueId)
+  const tables = await Promise.all(
+    seasons.map(async (season) => ({
+      season,
+      standings: await buildStandings(getDb(), season),
+    })),
+  )
+
+  if (tables.length === 0) {
+    return <p className="text-sm opacity-70">This league has not played a season yet.</p>
+  }
+
+  return (
+    <div className="flex flex-col gap-8">
       {tables.map(({ season, standings }) =>
         standings ? (
           <Leaderboard
             key={season.id}
             standings={standings}
-            leagueId={league.id}
+            leagueId={leagueId}
             linkToArchive={false}
           />
         ) : (
@@ -84,6 +110,6 @@ export default async function SeasonsPage({ params }: { params: Promise<{ id: st
           </section>
         ),
       )}
-    </PageShell>
+    </div>
   )
 }
