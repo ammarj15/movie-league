@@ -14,6 +14,7 @@
     "e2e": "pnpm --filter @movie-league/web run e2e",
     "e2e:install": "pnpm --filter @movie-league/web run e2e:install",
     "check:bundle": "node scripts/check-client-bundle.mjs",
+    "check:pooler": "pnpm --filter @movie-league/db exec node scripts/check-pooler.mjs",
     "db:generate": "pnpm --filter @movie-league/db run db:generate",
     "db:migrate": "pnpm --filter @movie-league/db run db:migrate",
     "figures": "vitest run --config vitest.figures.config.ts",

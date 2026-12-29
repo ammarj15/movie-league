@@ -1298,6 +1298,23 @@ real people, each verified the same way everything else here is.
   the step was skipped now key on the step's own prompt. The existing spec failed loudly
   rather than flaking, which is the only reason it was found immediately.
 
+- **Production hung for 300 seconds, and the database was innocent.** `/leagues` rendered its
+  shell and never replaced the skeletons. postgres-js pipelines concurrent queries onto one
+  connection; Supabase's transaction-mode pooler does not support pipelining and simply never
+  answers the second one. Route handlers were unaffected — they await one query at a time —
+  so the scheduler tick returned `200` throughout and every query that *did* run took under a
+  millisecond, which made the database look healthy because it was. The driver is now
+  node-postgres, which queues per connection.
+
+  **Verify:** `pnpm check:pooler`, a new manual check, fires concurrent queries at a live
+  `DATABASE_URL` — four trials up to 40-at-once, all answering, where postgres-js hung at two.
+  `pnpm verify` and the full Playwright suite green on the new driver.
+
+  **What it found:** no automated suite in this repo can see this class of bug. The unit
+  tests run on PGlite and the end-to-end suite on its own Postgres; the pooler is the only
+  thing that breaks, and it is the one thing nothing tests against. A managed pooler is a
+  different database as far as the wire protocol goes. DECISIONS.md § Things we got wrong.
+
 - **M11's `/leagues` screenshots were of the loading state.** `responsive.spec.ts` waited for
   the first heading before measuring and photographing a page, on the stated grounds that the
   heading is what replaces the skeleton. On `/leagues` the heading is *outside* the Suspense

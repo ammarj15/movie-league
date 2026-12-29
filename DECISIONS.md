@@ -1874,3 +1874,65 @@ screen of each other is the same duplication M10 found with the member count, an
 survived because nothing asserts on a line that is only decoration.
 **Fix:** the round view keeps it; the league panel does not. `/about` says it once more, in
 the "not here yet" list where somebody reading about the app will look.
+
+### The driver pipelined queries the pooler could not take, and production hung for 300 seconds
+**What happened:** `/leagues` stopped loading in production. The page shell rendered, the
+skeletons pulsed, and nothing ever replaced them — no error page, no console message, no
+log line until Vercel killed the function with `Task timed out after 300 seconds`.
+
+Everything that made it hard to see was a consequence of *where* it broke. Route handlers
+were fine, so `POST /api/leagues` really did create the league and the scheduler tick really
+did return `200` every five minutes — which argued convincingly that the database was
+healthy, and it was: 19 of 60 connections, every query under a millisecond,
+`pg_stat_statements` showing the page's four queries completing on the one load that
+worked.
+
+The difference was concurrency. A route handler awaits one query at a time. A page that
+reads the database from two `<Suspense>` boundaries issues two at once — and **postgres-js
+pipelines concurrent queries onto a single connection**, while Supabase's transaction-mode
+pooler does not support pipelining. Supavisor never answers the second query. Nothing errors,
+nothing times out at the driver, and the render waits forever.
+
+Measured against the live pooler rather than reasoned about, which is the only reason the
+first fix was rejected:
+
+| driver | pool | concurrent | result |
+|---|---|---|---|
+| postgres-js | 1 | 1 | 234 ms |
+| postgres-js | 1 | 2 | hangs |
+| postgres-js | 3 | 6 | hangs |
+| postgres-js | 10 | 40 | hangs |
+| node-postgres | 1 | 20 | 763 ms |
+| node-postgres | 3 | 40 | 610 ms |
+
+**The obvious fix was wrong.** Raising `max` looks like it works — `max: 3` passes three
+concurrent queries — but it only moves the cliff to wherever the pool runs out. Four of
+those rows exist because the knob was tested before being believed.
+
+**Fix:** `createDb` uses **node-postgres**, which queues extra queries per connection
+instead of pipelining them, so the pooler only ever has one query per connection in flight.
+`prepare: false` went with postgres-js: node-postgres sends unnamed statements unless a
+query is given a name, and drizzle does not give it one. `migrate.ts` and
+`testing/postgres.ts` keep postgres-js deliberately — neither goes through the transaction
+pooler, and both are strictly sequential.
+
+**Why no test caught it, and what now does.** The unit suites run on PGlite and the
+end-to-end suite runs against a Postgres of its own. Neither is behind a pooler, and the
+pooler is the only thing that breaks — so this was invisible to a green `pnpm verify` and a
+green Playwright run, and would have stayed invisible. `pnpm check:pooler` runs the table
+above against a real `DATABASE_URL`. It is a manual check because it needs a live database,
+and it is the thing to run after touching the driver, the pool, or the connection string.
+
+**The lesson worth keeping:** a managed pooler is not a transparent proxy. It is a different
+database as far as the wire protocol is concerned, and "works locally against real Postgres"
+proves nothing about it. The failure also had no error to find — the only artifacts were a
+300-second function timeout and a page of grey boxes, which is what a protocol-level stall
+looks like from the outside.
+
+### Shipping two Suspense boundaries on one page is what exposed it
+**What happened:** the display-name section added a second `<Suspense>` to `/leagues`,
+beside the league list. That made the page's two reads concurrent for the first time, which
+is what met the pooler bug above. The change was correct and stayed; the driver was wrong.
+**Worth saying plainly:** the bug was latent from M1 and the beta would have found it the
+first time any page read two things at once. Finding it on a page nobody but the author had
+loaded was luck in the right direction.
