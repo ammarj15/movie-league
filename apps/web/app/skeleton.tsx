@@ -53,10 +53,18 @@ export function ListSkeleton({ rows = 3 }: { rows?: number }) {
  * **`aria-hidden`, deliberately.** A screen reader announcing its way down a column of
  * placeholder bars is worse than silence, and Next renders a live route announcer into
  * every page already, so the navigation itself is announced without this.
+ *
+ * **`data-loading` is for `responsive.spec.ts`**, which waits for every one of these to
+ * be gone before it measures a page or photographs it. It had been waiting on the first
+ * heading instead -- which on `/leagues` is outside the boundary and therefore arrives
+ * while the bars are still there, so that page's three screenshots were of the loading
+ * state and its overflow check was measuring placeholders. One attribute on the one
+ * wrapper every skeleton already goes through, rather than a class name the next
+ * redesign renames out from under the test.
  */
 export function Loading({ children }: { children: ReactNode }) {
   return (
-    <div aria-hidden className="flex flex-col gap-8">
+    <div aria-hidden data-loading className="flex flex-col gap-8">
       {children}
     </div>
   )

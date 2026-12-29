@@ -166,6 +166,25 @@ because the app wants a real URL.
 If you want to defer this: Resend's test sender can only deliver to your own account email,
 which is enough to build and test M1 but not enough to invite anyone.
 
+**This project's domain is `movieleague.club`, registered at Cloudflare**, with DNS staying
+at Cloudflare rather than moving to Vercel's nameservers — the mail records and the site
+records then live in one place, and nothing has to be copied across during a migration.
+
+Two Cloudflare settings decide whether any of the rest of this file works:
+
+- **Every record pointing at Vercel stays "DNS only" (grey cloud).** Vercel issues and
+  renews the certificate itself, which it does over `/.well-known/acme-challenge`; proxying
+  the record puts Cloudflare's certificate in front of that. If you do want the orange
+  cloud, SSL/TLS must be **Full (Strict)** — **never Flexible**, which loops against
+  Vercel's own HTTPS redirect — and the ACME challenge path must be exempt from caching and
+  WAF rules, or renewals fail silently and the site breaks months later.
+- **The DKIM record must be "DNS only" too.** Cloudflare answers a proxied attempt with
+  error 1004.
+
+**Cloudflare Email Routing publishes its own MX records on the apex.** It is off unless you
+turn it on; if you ever turn it on, it does not conflict with step 6 — Resend's MX record
+goes on `send`, not the apex — but anything that adds an apex MX will.
+
 ---
 
 ## 6. Resend
@@ -176,11 +195,29 @@ and 100/day — roughly a hundred times what a 5-person league uses.
 1. Sign up at <https://resend.com>.
 2. **Domains → Add Domain**, enter the domain from step 5, and add the DNS records it shows
    you (SPF, DKIM, and a DMARC record) at your registrar. Wait for it to verify.
+
+   **We verified the apex, `movieleague.club`**, so the address matches the site exactly.
+   Resend's own guidance prefers a subdomain, which segments sending reputation — worth
+   taking for bulk mail, not for a handful of transactional emails a month to people who
+   asked for them. Four records in Cloudflare, all **DNS only**, and note that the MX and
+   SPF ones go on `send` even when the sender is the apex, because that subdomain is the
+   bounce return path rather than the From address:
+
+   | Type | Name | Value |
+   |---|---|---|
+   | `MX` | `send` | `feedback-smtp.<region>.amazonses.com`, priority 10 |
+   | `TXT` | `send` | `v=spf1 include:amazonses.com ~all` |
+   | `TXT` | `resend._domainkey` | the DKIM key Resend shows |
+   | `TXT` | `_dmarc` | `v=DMARC1; p=none;` |
+
+   Copy every value from the Resend dashboard rather than from this table — the region in
+   the MX host and the whole DKIM key are specific to your account.
+
 3. **API Keys → Create**, with send-only permission. Add to `apps/web/.env.local`:
 
 ```
 RESEND_API_KEY=
-EMAIL_FROM="Movie League <league@yourdomain.com>"
+EMAIL_FROM="Movie League <league@movieleague.club>"
 ```
 
 **`EMAIL_FROM` must be on a domain verified in Resend, or `onboarding@resend.dev`.** Not your
@@ -212,6 +249,10 @@ over the API.
    - In Resend, go to **Domains → your domain → SMTP** and copy the credentials.
    - In Supabase, go to **Authentication → Emails → SMTP Settings**, enable custom SMTP, and
      enter them. This removes the 2/hour org-only restriction.
+   - **That form has its own sender address, and it is not `EMAIL_FROM`.** Supabase sends
+     the sign-in codes; the app sends everything else. Set it to the same verified sender
+     (`league@movieleague.club`) or Resend refuses the auth mail alone, which reads as
+     "sign-in is broken but notifications work".
    - Then **Authentication → Rate Limits** and raise the hourly email limit from its 30
      default to something comfortable (100 is plenty for a few leagues).
    - Finally **Authentication → Emails → Templates**, and change **both** the **Magic
@@ -254,7 +295,22 @@ Generate `CRON_SECRET` with `openssl rand -hex 32`. It's the bearer token protec
    (`https://<project>.vercel.app` until you have a domain) rather than the localhost value.
    Everything else is identical.
 
-5. Under **Settings → Domains**, add your domain and follow the DNS instructions.
+   **Once the domain in step 5 resolves, `NEXT_PUBLIC_SITE_URL` becomes
+   `https://movieleague.club`** — no trailing slash. It is read at *build* time as well as
+   run time, so changing it needs a redeploy before any email or OG card picks it up.
+   Set it for Production only; leave Preview on the Vercel URL, or a preview build mails
+   people links into production.
+
+5. Under **Settings → Domains**, add `movieleague.club`. Vercel will offer to add `www`
+   too; take it, and leave it redirecting to the apex. Then in Cloudflare, add exactly what
+   the Vercel dashboard shows — an `A` record on the apex and a `CNAME` on `www`, both
+   **DNS only** per step 5 of this file. Copy the values from the dashboard: the apex `A`
+   has been `76.76.21.21` for years, but newer projects get a per-project CNAME host like
+   `d1d4fc829fe7bc7c.vercel-dns-017.com`, and a stale value from a blog post fails as an
+   "invalid configuration" with no further explanation.
+
+   Delete any placeholder records Cloudflare created for a parked domain first; a leftover
+   apex `A` or `AAAA` is the usual cause of that same error.
 
 6. Under **Settings → Deployment Protection**, turn **Vercel Authentication off for
    production**. It is on by default, and what it protects is the whole site: every visitor
@@ -279,7 +335,7 @@ hour-granularity timing, which is why the scheduler lives in Supabase instead �
 
 1. In Supabase, **Integrations → Cron → Enable**.
 2. Create a job named `movie-league-tick`, schedule `*/5 * * * *`, making an HTTP POST to
-   `https://yourdomain.com/api/internal/tick` with header
+   `https://movieleague.club/api/internal/tick` with header
    `Authorization: Bearer <your CRON_SECRET>`.
 3. Confirm runs appear in the job's history.
 
@@ -297,7 +353,7 @@ behind it is fixed, so a `failed` that never goes away is a bug rather than a ba
 **The tick is safe to call by hand**, from a terminal, as often as you like:
 
 ```
-curl -X POST https://yourdomain.com/api/internal/tick \
+curl -X POST https://movieleague.club/api/internal/tick \
   -H "Authorization: Bearer $CRON_SECRET"
 ```
 

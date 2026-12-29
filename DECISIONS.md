@@ -1379,6 +1379,27 @@ league page in a search result — it is `/join/<code>`, which *is* the invite. 
 **Cost:** Lighthouse scores its SEO category largely on indexability, so every page but
 `/about` sits near 60 there. That is the setting working.
 
+### `movieleague.club`, DNS at Cloudflare, mail from the apex
+**Chosen:** the domain is registered at Cloudflare and **stays on Cloudflare's
+nameservers** rather than moving to Vercel's; Vercel gets an apex `A` and a `www` `CNAME`,
+both unproxied; Resend verifies the **apex**, and mail sends from
+`Movie League <league@movieleague.club>`.
+**Alternatives:** Vercel nameservers, which would put site and mail DNS in different
+dashboards and make the next provider change a copy-out; and a sending subdomain
+(`send.movieleague.club`), which is Resend's own documented best practice.
+**Why the apex:** reputation segmentation protects the root domain from the fallout of bulk
+sending. This app sends sign-in codes and round notifications to five people who asked for
+them — there is no bulk campaign to quarantine, and the address matching the site exactly
+is worth more here than a hedge against a risk we don't run. Revisit if this ever mails
+anyone who did not join a league.
+**Note:** Resend's `MX` and SPF records go on `send` even with an apex sender. That
+subdomain is the bounce return path, not the From address, so it does not collide with
+Cloudflare Email Routing unless that is turned on at the apex.
+**Cost:** the unproxied records are load-bearing and silent when wrong. Vercel issues the
+certificate over `/.well-known/acme-challenge`, so proxying the site records breaks renewal
+rather than the first deploy — and Cloudflare rejects a proxied DKIM record outright with
+error 1004. Both are written down in SETUP.md § 5 because neither announces itself.
+
 
 ## Things we got wrong
 

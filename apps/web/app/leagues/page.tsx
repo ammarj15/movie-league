@@ -1,12 +1,13 @@
 import Link from 'next/link'
 import { redirect } from 'next/navigation'
 import { Suspense } from 'react'
-import { listLeaguesForUser } from '@movie-league/db'
+import { getProfile, listLeaguesForUser } from '@movie-league/db'
 import { getSessionUserId } from '@/lib/auth'
 import { getDb } from '@/lib/db'
 import { PageShell } from '@/app/shell'
-import { ListSkeleton, Loading } from '@/app/skeleton'
+import { Bar, ListSkeleton, Loading } from '@/app/skeleton'
 import { CreateLeagueForm } from './create-league-form'
+import { DisplayNameForm } from './display-name-form'
 
 /**
  * Reads through the same query layer the API route uses, rather than fetching our own
@@ -42,7 +43,44 @@ export default async function LeaguesPage() {
         <h2 className="text-base font-medium">Start a new league</h2>
         <CreateLeagueForm />
       </section>
+
+      <Suspense
+        fallback={
+          <Loading>
+            <div className="flex flex-col gap-3">
+              <Bar className="h-5 w-24" />
+              <Bar className="h-12 w-full" />
+            </div>
+          </Loading>
+        }
+      >
+        <YourName userId={userId} />
+      </Suspense>
     </PageShell>
+  )
+}
+
+/**
+ * Last on the page, and last in the source order, which is the same thing here: it is a
+ * setting, read once and changed rarely, and the two things above it are why anyone came.
+ *
+ * `null` when the profile is missing rather than an empty form. A session with no
+ * profile row cannot happen -- verifying a code ensures one -- and if it somehow did,
+ * every other page would already be broken in a louder way than this one.
+ */
+async function YourName({ userId }: { userId: string }) {
+  const profile = await getProfile(getDb(), userId)
+  if (!profile) return null
+
+  return (
+    <section className="flex flex-col gap-3">
+      <h2 className="text-base font-medium">Your name</h2>
+      <p className="text-sm opacity-70">
+        What every roster, leaderboard and results table calls you — including rounds that have
+        already finished.
+      </p>
+      <DisplayNameForm current={profile.displayName} />
+    </section>
   )
 }
 

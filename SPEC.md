@@ -49,6 +49,9 @@ a conservation check (points awarded must equal points received).
 1. Visitor enters an email address.
 2. Supabase sends a **6-digit code** (no magic link — see DECISIONS.md).
 3. Visitor types the code and is signed in. First sign-in creates a profile with a display name.
+4. The name can be changed afterwards, from the league list. It is the single copy — every
+   roster, leaderboard and results table reads it live, so a rename shows on rounds that have
+   already finished.
 
 ### Create a league
 1. Signed-in user creates a league: name, league time zone (defaults to their browser's).

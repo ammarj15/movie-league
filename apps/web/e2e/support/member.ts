@@ -70,11 +70,19 @@ export async function signIn(
   // is *now*, and straight after the click the verify request is still in flight -- so
   // it answered "no name step" every single time, and every sign-in then sat waiting
   // for a navigation that was never going to happen.
+  //
+  // **Raced on the step's prompt, not on its field.** `Display name` labels a field on
+  // `/leagues` as well now -- the one that changes a name afterwards -- so racing the
+  // field against the navigation lets a member who was never asked resolve this as
+  // "asked", one render after landing. It would then type their name into a settings
+  // form and wait for a Continue button that is not on that page. The prompt belongs
+  // to the sign-in form alone.
+  const nameStep = page.getByText('What should the league call you?')
   const nameField = page.getByLabel('Display name')
   let askedForAName = false
 
   await Promise.race([
-    nameField
+    nameStep
       .waitFor({ state: 'visible' })
       .then(() => {
         askedForAName = true

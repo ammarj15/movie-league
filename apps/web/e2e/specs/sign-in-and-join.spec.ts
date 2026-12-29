@@ -76,7 +76,11 @@ test('a second sign-in skips the name step, because the profile already exists',
   await page.getByRole('button', { name: 'Sign in' }).click()
 
   await expect(page).toHaveURL(/\/leagues$/u)
-  await expect(page.getByLabel('Display name')).toBeHidden()
+  // The step's prompt, not its field. `/leagues` now carries a `Display name` field of
+  // its own -- renaming yourself afterwards -- so the field is no longer evidence of
+  // anything, and asserting on it here failed the moment that form shipped. What this
+  // test is about is that the *step* was skipped.
+  await expect(page.getByText('What should the league call you?')).toBeHidden()
 
   await context.close()
 })
@@ -116,6 +120,47 @@ test('create a league, invite, and join as a second user', async ({ browser }) =
 
   await ada.close()
   await bruno.close()
+})
+
+test('a display name typed wrong at sign-in can be changed, and the league sees the new one', async ({
+  browser,
+}) => {
+  const { baseUrl } = readStack()
+
+  const host = await signIn(browser, baseUrl, `${prefix}-rename-host@movie-league.test`, 'Host')
+  const { id, inviteCode } = await createLeague(host, 'Renaming Film Club')
+
+  // The name is chosen once, in a hurry, during sign-in. This one was fat-fingered.
+  const member = await signIn(browser, baseUrl, `${prefix}-rename@movie-league.test`, 'Brnuo')
+  await joinLeague(member, inviteCode)
+  await expect(roster(member.page).getByText('Brnuo')).toBeVisible()
+
+  await member.page.goto('/leagues')
+  const field = member.page.getByLabel('Display name')
+  // Padded on both sides, because the name that comes back is the *stored* one:
+  // validateDisplayName trims and collapses, and echoing the typed string instead
+  // would show a name nobody else sees.
+  await field.fill('  Bruno   Hamill  ')
+  await member.page.getByRole('button', { name: 'Save name' }).click()
+
+  await expect(member.page.getByRole('status')).toHaveText(
+    'Saved. Everyone sees you as Bruno Hamill now.',
+  )
+  await expect(field).toHaveValue('Bruno Hamill')
+  // Nothing left to save, so the button says so rather than offering a second write.
+  await expect(member.page.getByRole('button', { name: 'Save name' })).toBeDisabled()
+
+  // Reloaded, not just re-rendered: the change is in Postgres, not in React state.
+  await member.page.reload()
+  await expect(member.page.getByLabel('Display name')).toHaveValue('Bruno Hamill')
+
+  // The point of the whole feature -- a name is what *other people* call you by.
+  await host.page.goto(`/leagues/${id}`)
+  await expect(roster(host.page).getByText('Bruno Hamill')).toBeVisible()
+  await expect(roster(host.page).getByText('Brnuo')).toBeHidden()
+
+  await member.close()
+  await host.close()
 })
 
 test('an invite link followed while signed out comes back to itself', async ({ browser }) => {
