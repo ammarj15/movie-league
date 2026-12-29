@@ -135,7 +135,16 @@ test('a display name typed wrong at sign-in can be changed, and the league sees 
   await joinLeague(member, inviteCode)
   await expect(roster(member.page).getByText('Brnuo')).toBeVisible()
 
+  // Through the header menu, not by typing the URL, because the menu is the half of
+  // this feature beta found missing: the form had worked since M11 and lived at the
+  // bottom of `/leagues`, under the create-a-league form, where nobody looking for a
+  // setting ever scrolled. Driving the route a member actually takes is what keeps it
+  // from going missing again.
   await member.page.goto('/leagues')
+  await member.page.getByRole('button', { name: 'Account and settings' }).click()
+  await member.page.getByRole('menuitem', { name: 'Settings' }).click()
+  await expect(member.page.getByRole('heading', { name: 'Settings' })).toBeVisible()
+
   const field = member.page.getByLabel('Display name')
   // Padded on both sides, because the name that comes back is the *stored* one:
   // validateDisplayName trims and collapses, and echoing the typed string instead
@@ -161,6 +170,37 @@ test('a display name typed wrong at sign-in can be changed, and the league sees 
 
   await member.close()
   await host.close()
+})
+
+test('signing out ends the session, and the signed-in pages stop answering', async ({
+  browser,
+}) => {
+  const { baseUrl } = readStack()
+
+  // Missing entirely until beta: `proxy.ts` refreshes the token on every request, so a
+  // session with no way out renews itself indefinitely and the only exit was clearing
+  // site data by hand.
+  const member = await signIn(browser, baseUrl, `${prefix}-signout@movie-league.test`, 'Leaver')
+  const { id } = await createLeague(member, 'Departing Film Club')
+
+  await member.page.goto('/leagues')
+  await member.page.getByRole('button', { name: 'Account and settings' }).click()
+
+  // `menuitem`, not `button`. An explicit `role` attribute REPLACES the implicit one,
+  // so a `<button role="menuitem">` is not a button as far as the accessibility tree
+  // is concerned -- and therefore not as far as `getByRole` is concerned either. The
+  // first version of this test queried `button` and waited two minutes for it.
+  await member.page.getByRole('menuitem', { name: 'Sign out' }).click()
+  await member.page.waitForURL(/\/sign-in/u)
+  await expect(member.page.getByLabel('Email')).toBeVisible()
+
+  // The cookies are gone, not merely the page. A league this member created a moment
+  // ago now sends them to sign in, which is what proves the server forgot them rather
+  // than the client having navigated away from a session it still holds.
+  await member.page.goto(`/leagues/${id}`)
+  await expect(member.page).toHaveURL(/\/sign-in/u)
+
+  await member.close()
 })
 
 test('an invite link followed while signed out comes back to itself', async ({ browser }) => {

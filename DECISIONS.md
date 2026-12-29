@@ -1936,3 +1936,172 @@ is what met the pooler bug above. The change was correct and stayed; the driver 
 **Worth saying plainly:** the bug was latent from M1 and the beta would have found it the
 first time any page read two things at once. Finding it on a page nobody but the author had
 loaded was luck in the right direction.
+
+### A missing API key was reported to the member as "TMDB is down"
+
+**What happened:** The first person to use the deployed app got as far as picking a film
+and no further. Every search answered `503` with "Film search is unavailable right now.
+Try again in a minute." They tried again in a minute. It said the same thing.
+
+TMDB was fine. `lib/tmdb.ts` read the token *inside* the `try` wrapping `fetch`:
+
+```ts
+try {
+  response = await fetch(url.href, {
+    headers: { authorization: `Bearer ${tmdbReadAccessToken()}` },   // throws here
+    ...
+} catch (error) {
+  throw new TmdbError(`TMDB could not be reached: ${(error as Error).message}`)
+}
+```
+
+`tmdbReadAccessToken()` throws `TMDB_READ_ACCESS_TOKEN is not set` when the variable is
+missing. Thrown there, it was caught by the handler for "the network failed", rewrapped as
+a `TmdbError`, and every one of the three routes that catches a `TmdbError` turns it into
+the 503 above. A deployment missing a variable was indistinguishable, from the outside,
+from an upstream outage — and the two want opposite responses: one is waited out, the other
+is fixed by a person.
+
+**What made it cost an evening** was the second half: **nothing logged it.** Three routes
+caught `TmdbError` and all three discarded it. A feature that had never once worked in
+production produced an empty log, so there was nothing to read and no reason to suspect
+configuration over TMDB.
+
+**The fix, in two parts.** The token is read before the `try`, so a missing one stays a
+plain `Error`, reaches the route's `throw error`, and becomes a 500 that Next logs with its
+cause. And every `TmdbError` is now raised through one `failed()` helper that
+`console.error`s on the way out — naming the path, never the member's query and never the
+token. `lib/notifier.ts` had been doing exactly this for Resend since M9; the TMDB client
+was the one outbound call in the app with no such line.
+
+**The rule:** a `catch` around an I/O call must contain only the I/O call. Anything else
+inside it gets reported as the failure of the thing being guarded. And an error that a
+route converts into a fixed sentence for a user must be logged before it is converted — the
+sentence is for the member, and the operator needs the part the sentence throws away.
+
+### Wrote all N rounds up front, and nearly shipped two rounds open at once
+
+Not a shipped bug — caught while designing beta's "set all the rounds before the season
+starts" — but recorded because the wrong answer is the obvious one.
+
+The ask is simple: let a commissioner word the whole season on the Sunday they set it up,
+instead of being emailed once a month. The obvious implementation is to have `startSeason`
+insert all `planned_rounds` rounds instead of just round 1, each carrying its prompt.
+
+It does not survive `roundPhase`, which is pure and sees one round:
+
+```ts
+if (state.prompt === null) return 'scheduled'
+if (now.getTime() < state.times.opensAt.getTime()) return 'scheduled'
+```
+
+A round with a prompt is `scheduled` **only** while `now < opens_at`. Today that is always
+true for an unreached round, because `appendRound` plans from `chainEnd` and
+`openNextRound` rebases the next round as each one finalises. But `openNextRound` rebases
+**the next round only** — rounds 3..N keep the placeholder timestamps they were written
+with. Extend round 1 by a week (which SPEC.md § Short rounds explicitly provides for) and
+the live chain slides past those placeholders. Round 3's `opens_at` then falls inside round
+2's window, and round 3 derives as `submitting` — a second open round, accepting films,
+with a deadline nobody set.
+
+This is already latent in `POST /api/seasons/:id/rounds`, which accepts a prompt on an
+appended round. It is unreachable only because no UI exposes a future round's id. The
+feature would have exposed every one of them.
+
+**So the prompts wait on the season instead,** in `seasons.planned_prompts`: a queue of
+prompts for rounds that do not exist yet, oldest first, popped by `openNextRound` as each
+round is written or rebased — and only when that round has no prompt of its own, so a
+decision already taken is never overwritten by a plan. Rounds still materialise one at a
+time. Phase derivation is not touched at all, which is the point: the feature is a column
+and a pop, not a change to the rule every deadline in the app is derived from.
+
+The behaviour it replaces is still there underneath. A queue that runs dry leaves the next
+round unworded, and SPEC.md § Edge cases takes over exactly as before — "season stalls in
+`scheduled`; commissioner emailed daily until a prompt is set". What changed is that this
+is now something a commissioner chooses rather than the only thing on offer.
+
+**Rejected along the way:** a `prompt` column on a *scheduled placeholder* round with a
+null `opens_at`. It works, and it means teaching `roundPhase` that a null `opens_at` is
+`scheduled` — a third way for a round to be scheduled, in the one function whose
+exhaustiveness the whole scheduler rests on. A column on `seasons` costs the derivation
+nothing.
+
+### Put the account menu in the shell, and nearly shipped the database to the browser
+
+Beta found three capabilities with no UI: there was no sign-out anywhere in the repo,
+`/join` and `/join/[code]` had worked since M3 but were linked from nothing, and the
+display-name form sat at the bottom of `/leagues` under the create-a-league form. All three
+wanted the same home — the empty right-hand side of the header in `app/shell.tsx`.
+
+The menu shows "Signed in as Ada", so the first version awaited `getProfile` in
+`SiteHeader`. `client-boundary.test.ts` failed with four offences, the first being
+`shell.tsx imports @/lib/db, and it holds the database connection`.
+
+`shell.tsx` *looks* like a Server Component and is not always one. `app/error.tsx` and
+`app/sign-in/sign-in-form.tsx` are both `'use client'` and both render `PageShell` — which
+makes it a module the browser downloads. A `getDb()` call in it would have gone into the
+client bundle to render a subtitle.
+
+**The menu asks `GET /api/me` instead**, on first open rather than on mount, so a closed
+menu costs nothing. Which is the architecture rule doing its job rather than being worked
+around: "the web app calls an API that a mobile app could also call" — and a client
+component is exactly the thing that has to.
+
+**The rule:** "is this a Server Component?" is not a property of a file. It is a property of
+every path that reaches it, and a shared layout component is reached from both sides.
+
+### Took the round lock before the season lock, and closed an ABBA cycle by accident
+
+Found by the pre-review subagent, which is the second time that step has earned itself.
+
+`finaliseRound` locks the round row first — deliberately, because DECISIONS.md
+§ "M8 must take the same row lock `castBallot` takes" says it must be *that* row and not
+the season or the league. The prompt queue then had it take `seasons FOR UPDATE` on the
+way out, to pop the head of `planned_prompts`.
+
+`endSeasonEarly` takes the two in the other order: `seasons FOR UPDATE`, then every active
+round of that season. So does `appendRound`, which locks the season and inserts. That is an
+ABBA cycle and therefore `40P01 deadlock detected`, and because finalisation is **lazy** —
+it fires from a GET, on whichever member happens to load a page — the loser surfaces as a
+500 on somebody's render rather than as a failed POST.
+
+It was already latent before this change. `endSeasonRow`'s `UPDATE seasons` takes the same
+lock, and it is reached on the last round of a season. What the queue did was widen it from
+one finalisation per season to **every finalisation that opens a round**, which is nearly
+all of them.
+
+**The fix is an ordering, not a lock removed.** `finaliseRound` now reads the round's
+`season_id` without a lock — used for nothing but deciding which season row to take — then
+locks the season, then locks the round. The package's order is `seasons → rounds`
+everywhere. `castBallot` never locks a season at all, so putting one above the round lock
+closes a cycle rather than opening one, and the pairing M8 cared about is untouched.
+
+**The rule:** a lock order is a property of the whole package, and a function that takes
+one new lock has changed it. There was no written order to check this against, which is why
+it was available to be got wrong; there is one now.
+
+### Let a stale page overwrite the prompt queue
+
+Same review, same feature. `PATCH /api/seasons/:id` wrote the list the client sent, over
+whatever was there.
+
+`takeNextPrompt` guards the queue with a row lock, and the comment above it says what the
+lock is for: two transactions must not read the same head and both take it, "which would
+skip a prompt and shift every later round's by one, a corruption nothing downstream could
+detect because every prompt is a plausible prompt for every round."
+
+A row lock cannot see a stale client. Finalisation is lazy, so the head of the queue is
+taken on some member's page load, at a moment the commissioner's open browser tab knows
+nothing about. Their page rendered `['b', 'c']`; round N+1 took `'b'`; they press Save; the
+queue is `['b', 'c']` again and the league plays `'b'` twice. The hazard the lock exists to
+prevent, arriving through the one door the lock does not cover.
+
+**So the write is a compare-and-swap.** The client sends `expectedPrompts` — the list it was
+rendered with, not its draft — and `setPlannedPrompts` refuses inside the transaction if the
+stored array has moved. A lost swap is `409 prompts_moved_on`, telling the member to reload,
+because a retry that silently re-sent would overwrite in exactly the same way.
+
+**The rule:** a row lock protects a value between a read and a write *in one transaction*. It
+says nothing about a value a human has been looking at since a page render. Whole-object
+writes from a form need a version, and "the thing you were shown" is the cheapest one
+available when the object is small.

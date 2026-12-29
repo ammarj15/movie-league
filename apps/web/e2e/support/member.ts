@@ -72,7 +72,7 @@ export async function signIn(
   // for a navigation that was never going to happen.
   //
   // **Raced on the step's prompt, not on its field.** `Display name` labels a field on
-  // `/leagues` as well now -- the one that changes a name afterwards -- so racing the
+  // `/settings` as well -- the one that changes a name afterwards -- so racing the
   // field against the navigation lets a member who was never asked resolve this as
   // "asked", one render after landing. It would then type their name into a settings
   // form and wait for a Continue button that is not on that page. The prompt belongs
@@ -185,7 +185,11 @@ export async function startSeason(
   if (options.dropLowest === false) {
     await page.getByRole('checkbox', { name: /Drop each player/u }).uncheck()
   }
-  await page.getByLabel('Prompt for round 1').fill(options.prompt)
+  // `Round 1`, not `Prompt for round 1`: the form takes a prompt per planned round now,
+  // so the field is one of six and the fieldset above them carries the word "Prompts".
+  // `exact` because `getByLabel` matches substrings, and "Round 1" is a prefix of
+  // nothing here but would be of "Round 10" in a longer season than SPEC.md allows.
+  await page.getByLabel('Round 1', { exact: true }).fill(options.prompt)
 
   page.once('dialog', (dialog) => void dialog.accept())
   await page.getByRole('button', { name: 'Start the season' }).click()

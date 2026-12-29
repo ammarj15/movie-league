@@ -18,7 +18,8 @@ export function Results({ results }: { results: RoundResults }) {
   // Score order, which is the order a result is read in. `buildResults` returns roster
   // order on purpose, so both are available and neither is baked into the API.
   const ordered = [...results.results].sort(
-    (left, right) => right.score - left.score || left.displayName.localeCompare(right.displayName, 'en'),
+    (left, right) =>
+      right.score - left.score || left.displayName.localeCompare(right.displayName, 'en'),
   )
 
   return (
@@ -45,13 +46,7 @@ export function Results({ results }: { results: RoundResults }) {
   )
 }
 
-function MemberLine({
-  member,
-  eligibleFilms,
-}: {
-  member: MemberResult
-  eligibleFilms: number
-}) {
+function MemberLine({ member, eligibleFilms }: { member: MemberResult; eligibleFilms: number }) {
   const working = workingOut(member, eligibleFilms)
 
   return (
@@ -87,7 +82,8 @@ function MemberLine({
           {member.awards.map((award) => (
             <li key={award.voterId}>
               {award.displayName}{' '}
-              {award.rank === null ? 'skipped it' : `put it ${ordinal(award.rank)}`} · {award.points}
+              {award.rank === null ? 'skipped it' : `put it ${ordinal(award.rank)}`} ·{' '}
+              {award.points}
             </li>
           ))}
         </ul>

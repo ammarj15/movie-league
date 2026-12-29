@@ -200,12 +200,19 @@ const leagueFor = async (userId: string) => {
 
 const archiveFor = async (userId: string) => {
   asUser(userId)
-  const { status, body } = await read(
-    await archiveRoute(getRequest(), params({ id: leagueId })),
-  )
+  const { status, body } = await read(await archiveRoute(getRequest(), params({ id: leagueId })))
   return {
     status,
-    seasons: (body as { seasons?: { number: number; status: string | null; championIds: string[]; standings: StandingsView | null }[] })?.seasons,
+    seasons: (
+      body as {
+        seasons?: {
+          number: number
+          status: string | null
+          championIds: string[]
+          standings: StandingsView | null
+        }[]
+      }
+    )?.seasons,
   }
 }
 
@@ -299,8 +306,9 @@ describe('a whole season, against hand-computed standings', () => {
     expect(row(standings!, grace).roundWins).toBe(2)
     expect(row(standings!, ada).bestRoundScore).toBe(4)
     expect(row(standings!, grace).bestRoundScore).toBe(4)
-    expect(standings!.rows.filter((entry) => entry.isChampion).map((entry) => entry.displayName))
-      .toEqual(['Ada', 'Grace'])
+    expect(
+      standings!.rows.filter((entry) => entry.isChampion).map((entry) => entry.displayName),
+    ).toEqual(['Ada', 'Grace'])
 
     // Competition ranking: a shared 1st is followed by 3rd.
     expect(standings!.rows.map((entry) => entry.rank)).toEqual([1, 1, 3])
@@ -407,9 +415,7 @@ describe('the live leaderboard', () => {
     })
 
     asUser(stranger)
-    const { status, body } = await read(
-      await leagueRoute(getRequest(), params({ id: leagueId })),
-    )
+    const { status, body } = await read(await leagueRoute(getRequest(), params({ id: leagueId })))
     expect(status).toBe(404)
     expect(body).toEqual({ error: 'not_found' })
   })
@@ -692,9 +698,7 @@ describe('the past-seasons archive', () => {
   it('tells a non-member nothing at all', async () => {
     await makeLeague(4)
     asUser(stranger)
-    const { status, body } = await read(
-      await archiveRoute(getRequest(), params({ id: leagueId })),
-    )
+    const { status, body } = await read(await archiveRoute(getRequest(), params({ id: leagueId })))
 
     expect(status).toBe(404)
     expect(body).toEqual({ error: 'not_found' })

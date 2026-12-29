@@ -17,6 +17,7 @@ import { GET as roundRoute, PATCH as patchRoundRoute } from '@/app/api/rounds/[i
 import { POST as cancelRoundRoute } from '@/app/api/rounds/[id]/cancel/route'
 import { POST as appendRoundRoute } from '@/app/api/seasons/[id]/rounds/route'
 import { POST as joinRoute } from '@/app/api/leagues/join/route'
+import { PATCH as patchSeasonRoute } from '@/app/api/seasons/[id]/route'
 
 let harness: TestDb
 let leagueId: string
@@ -89,6 +90,202 @@ const openRoundOne = async (): Promise<RoundView> => {
   expect(response.status).toBe(201)
   return (response.body as { round: RoundView }).round
 }
+
+describe('the prompts for rounds that do not exist yet', () => {
+  /** Start a season as the commissioner, and hand back its id and the round it opened. */
+  const startWithQueue = async (laterPrompts: unknown) => {
+    await fillRoster()
+    asUser(ada)
+    const response = await startSeason({ ...settings, laterPrompts })
+    return response
+  }
+
+  it('queues the later prompts on the season rather than on rounds', async () => {
+    // Beta's fourth finding. Rounds materialise one at a time, so there is nowhere to
+    // put round 4's question in January -- the queue is where it waits. See
+    // DECISIONS.md for the phase-derivation trap that rules out writing all the
+    // rounds up front instead.
+    const { status, body } = await startWithQueue(['best sequel', 'best under 90 minutes'])
+
+    expect(status).toBe(201)
+    expect(body).toMatchObject({
+      season: { plannedPrompts: ['best sequel', 'best under 90 minutes'] },
+      round: { index: 1, prompt: 'best heist movie' },
+    })
+  })
+
+  it('accepts a season with nothing queued, which is how it behaved before', async () => {
+    const { status, body } = await startWithQueue(undefined)
+
+    expect(status).toBe(201)
+    expect(body).toMatchObject({ season: { plannedPrompts: [] } })
+  })
+
+  it('drops trailing blanks, because the form sends a field per planned round', async () => {
+    const { status, body } = await startWithQueue(['best sequel', '', '   ', ''])
+
+    expect(status).toBe(201)
+    expect(body).toMatchObject({ season: { plannedPrompts: ['best sequel'] } })
+  })
+
+  it('refuses a blank with a worded round after it, rather than closing the gap', async () => {
+    // The queue is positional. Silently removing the blank would move the third
+    // prompt onto round 3 and hand back a season worded one round out of step with
+    // the one that was sent -- a wrong answer that looks like it worked.
+    const { status, body } = await startWithQueue(['best sequel', '', 'best under 90 minutes'])
+
+    expect(status).toBe(400)
+    expect(body).toMatchObject({ message: expect.stringContaining('blank') })
+  })
+
+  it('refuses more prompts than the season has rounds', async () => {
+    await fillRoster()
+    asUser(ada)
+    const { status } = await startSeason({
+      ...settings,
+      plannedRounds: 4,
+      laterPrompts: ['a', 'b', 'c', 'd'],
+    })
+
+    expect(status).toBe(400)
+  })
+
+  it('refuses anything that is not a list of strings', async () => {
+    expect((await startWithQueue('best sequel')).status).toBe(400)
+    expect((await startWithQueue([1, 2])).status).toBe(400)
+  })
+
+  it('measures a prompt as a prompt, not as a league name', async () => {
+    // 120 characters, which `validatePrompt` allows and `validateLeagueName` does not.
+    // This route called the wrong one until beta, so a commissioner wording a round in
+    // a sentence was told "league name cannot exceed 60 characters" -- a limit SPEC.md
+    // never set for prompts, about a field they were not editing. M4 fixed PATCH
+    // /api/rounds/:id and left this caller behind.
+    const long = 'best film about '.repeat(7).trim()
+    expect(long.length).toBeGreaterThan(60)
+    expect(long.length).toBeLessThanOrEqual(120)
+
+    await fillRoster()
+    asUser(ada)
+    const { status, body } = await startSeason({ ...settings, prompt: long })
+
+    expect(status).toBe(201)
+    expect(body).toMatchObject({ round: { prompt: long } })
+  })
+})
+
+describe('PATCH /api/seasons/:id', () => {
+  /** A running season, and its id. */
+  const runningSeason = async (laterPrompts: string[] = ['best sequel']) => {
+    await fillRoster()
+    asUser(ada)
+    const { body } = await startSeason({ ...settings, laterPrompts })
+    return (body as { season: { id: string } }).season.id
+  }
+
+  /** Sends `expectedPrompts` as whatever the season actually holds, unless told otherwise. */
+  const patchSeason = async (seasonId: string, body: Record<string, unknown>) =>
+    read(
+      await patchSeasonRoute(
+        jsonRequest({ expectedPrompts: ['best sequel'], ...body }),
+        params({ id: seasonId }),
+      ),
+    )
+
+  it('lets the commissioner reword the rest of the season', async () => {
+    const seasonId = await runningSeason()
+
+    const { status, body } = await patchSeason(seasonId, {
+      plannedPrompts: ['best sequel', 'best debut'],
+    })
+    expect(status).toBe(200)
+    expect(body).toMatchObject({ season: { plannedPrompts: ['best sequel', 'best debut'] } })
+  })
+
+  it('refuses a write built on a queue that has since moved on', async () => {
+    // The hazard a row lock cannot cover: a STALE CLIENT. Finalisation is lazy and
+    // fires on any member's page load, so the head of this queue can be taken between
+    // the render that filled the form and the Save that submits it. A blind write
+    // would put a prompt the league has just played back at the front of the queue --
+    // and nothing downstream could ever detect it, because every prompt is a plausible
+    // prompt for every round.
+    const seasonId = await runningSeason(['best sequel', 'best debut'])
+
+    const { status } = await patchSeason(seasonId, {
+      // What the page was showing before round 2 took 'best sequel'.
+      expectedPrompts: ['best sequel', 'best debut'],
+      plannedPrompts: ['best sequel', 'best debut', 'best remake'],
+    })
+    // The season really holds ['best sequel', 'best debut'], so this one succeeds...
+    expect(status).toBe(200)
+
+    // ...and the same request sent twice does not: the second carries an
+    // `expectedPrompts` that is now a render out of date.
+    const second = await patchSeason(seasonId, {
+      expectedPrompts: ['best sequel', 'best debut'],
+      plannedPrompts: ['something else entirely'],
+    })
+    expect(second.status).toBe(409)
+    expect(second.body).toMatchObject({ error: 'prompts_moved_on' })
+  })
+
+  it('requires the caller to say what it was looking at', async () => {
+    const seasonId = await runningSeason()
+    const { status } = await read(
+      await patchSeasonRoute(jsonRequest({ plannedPrompts: ['a'] }), params({ id: seasonId })),
+    )
+
+    expect(status).toBe(400)
+  })
+
+  it('refuses a plan longer than a season can run', async () => {
+    // The POST has always capped this; the route whose whole job is editing the array
+    // did not, so it would take an unbounded text[] of 120-character strings.
+    const seasonId = await runningSeason()
+
+    const { status, body } = await patchSeason(seasonId, {
+      plannedPrompts: Array.from({ length: 12 }, (_, at) => `round ${at}`),
+    })
+    expect(status).toBe(400)
+    expect(body).toMatchObject({ message: expect.stringContaining('at most') })
+  })
+
+  it('refuses an ordinary member', async () => {
+    const seasonId = await runningSeason()
+    asUser(grace)
+
+    expect((await patchSeason(seasonId, { plannedPrompts: ['mine now'] })).status).toBe(403)
+  })
+
+  it('tells a non-member nothing, and never that the season is there', async () => {
+    const seasonId = await runningSeason()
+    asUser(stranger)
+
+    const { status, body } = await patchSeason(seasonId, { plannedPrompts: [] })
+    expect(status).toBe(404)
+    expect(body).toEqual({ error: 'not_found' })
+  })
+
+  it('answers 404 for a season id that is not a uuid, without querying', async () => {
+    await runningSeason()
+    expect((await patchSeason('not-a-uuid', { plannedPrompts: [] })).status).toBe(404)
+  })
+
+  it('refuses a blank with a worded round after it', async () => {
+    const seasonId = await runningSeason()
+
+    const { status } = await patchSeason(seasonId, { plannedPrompts: ['a', '', 'c'] })
+    expect(status).toBe(400)
+  })
+
+  it('can empty the queue, which puts the season back to being asked each month', async () => {
+    const seasonId = await runningSeason()
+
+    const { status, body } = await patchSeason(seasonId, { plannedPrompts: [] })
+    expect(status).toBe(200)
+    expect(body).toMatchObject({ season: { plannedPrompts: [] } })
+  })
+})
 
 describe('POST /api/leagues/:id/seasons', () => {
   it('tells a non-member nothing', async () => {

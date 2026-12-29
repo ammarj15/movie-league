@@ -18,6 +18,7 @@ import { Leaderboard } from './leaderboard'
 import { InvitePanel } from './invite-panel'
 import { Roster, type RosterMember } from './roster'
 import { RoundPanel } from './round-panel'
+import { RoundsAhead } from './rounds-ahead'
 import { SeasonSetup } from './season-setup'
 import { PageShell } from '@/app/shell'
 import { Bar, ListSkeleton, Loading, Panel } from '@/app/skeleton'
@@ -218,6 +219,25 @@ async function RoundAndTable({
             ? `${membersNeeded} more ${membersNeeded === 1 ? 'member' : 'members'} before a season can start.`
             : 'Enough members to start a season.'}
         </p>
+      )}
+
+      {/*
+        Only while a season is running: between seasons there are no rounds ahead, and
+        `SeasonSetup` above is where the next season's are written. Placed under the
+        round rather than in the aside, because it belongs to the same column as the
+        thing it is the future of -- the aside is the league's furniture, which changes
+        between seasons and not during one.
+      */}
+      {current && (
+        <RoundsAhead
+          seasonId={current.season.id}
+          // The round after the last one that exists. The queue feeds rounds that have
+          // not been written yet, and the live round is `current.round.index`, so the
+          // first entry is the one after it.
+          nextRoundIndex={current.round.index + 1}
+          prompts={current.season.plannedPrompts}
+          viewerIsCommissioner={isCommissioner}
+        />
       )}
 
       {standings ? (

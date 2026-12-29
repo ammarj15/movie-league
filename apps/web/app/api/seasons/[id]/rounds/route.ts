@@ -1,4 +1,4 @@
-import { validateLeagueName } from '@movie-league/core'
+import { validatePrompt } from '@movie-league/core'
 import { appendRound, getSeasonLeagueId, RoundError } from '@movie-league/db'
 import { getDb } from '@/lib/db'
 import { now } from '@/lib/clock'
@@ -51,7 +51,13 @@ export async function POST(request: Request, context: Context): Promise<Response
   let prompt: string | null = null
   if (raw !== null) {
     try {
-      prompt = validateLeagueName(raw)
+      // `validatePrompt`, not `validateLeagueName`. The two differ by sixty characters
+      // and by what they call the thing in the refusal, and this route had the wrong
+      // one: a commissioner wording a round in a sentence was told "league name cannot
+      // exceed 60 characters", which names something they were not editing and states
+      // a limit SPEC.md never set for prompts. M4 fixed `PATCH /api/rounds/:id` and
+      // left the other two callers behind; beta walked into one of them.
+      prompt = validatePrompt(raw)
     } catch (error) {
       return badRequestFrom(error)
     }

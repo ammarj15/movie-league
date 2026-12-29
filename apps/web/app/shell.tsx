@@ -1,5 +1,6 @@
 import Link from 'next/link'
 import type { ReactNode } from 'react'
+import { AccountMenu } from './account-menu'
 import { TmdbAttribution } from './tmdb-attribution'
 
 /**
@@ -73,14 +74,29 @@ export function PageShell({
  * A wordmark linking to `/leagues` is a way home from a round, which at 1280 is
  * otherwise a text link buried at the top of a column. On the signed-out pages it would
  * be a link to a redirect back to the page you are already on.
+ *
+ * The right-hand side is `AccountMenu`, added in beta: it is where signing out, joining
+ * a league and the display-name form went, three capabilities the API had and the UI
+ * had no home for.
  */
 function SiteHeader() {
   return (
     <header className="border-ink/10 border-b">
-      <div className="mx-auto flex w-full max-w-md items-center px-5 py-3 sm:max-w-2xl lg:max-w-5xl">
+      <div className="mx-auto flex w-full max-w-md items-center justify-between gap-3 px-5 py-3 sm:max-w-2xl lg:max-w-5xl">
         <Link href="/leagues" className="text-sm font-semibold tracking-tight">
           Movie League
         </Link>
+
+        {/*
+          **The menu reads its own name, and this comment is why `PageShell` may not
+          read it here.** This file looks like a Server Component and is not always one:
+          `app/error.tsx` and the sign-in form are both `'use client'` and both render
+          `PageShell`, which makes it a module the browser downloads. The first version
+          of this header awaited `getProfile` right here -- and `client-boundary.test.ts`
+          failed with four offences, among them "shell.tsx imports @/lib/db". It would
+          have put the database connection in the client bundle to render a subtitle.
+        */}
+        <AccountMenu />
       </div>
     </header>
   )

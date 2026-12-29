@@ -115,6 +115,7 @@ export {
   listSeasons,
   isSeasonInProgress,
   SeasonError,
+  setPlannedPrompts,
   startSeason,
   type StartedSeason,
   type StartSeasonInput,

@@ -172,6 +172,9 @@ beforeEach(async () => {
 
 afterEach(async () => {
   vi.unstubAllGlobals()
+  // `tests/support/setup.ts` sets this once, at module load, so a test that deletes it
+  // to prove the missing-key path would take every later file down with it.
+  process.env.TMDB_READ_ACCESS_TOKEN = token
   await harness.close()
 })
 
@@ -326,6 +329,23 @@ describe('GET /api/rounds/:id/search', () => {
     const { status, body } = await search('heat')
     expect(status).toBe(503)
     expect(body).toMatchObject({ error: 'unavailable' })
+  })
+
+  it('does not call a missing API key an outage', async () => {
+    // The beta bug, and the reason it cost an evening. `tmdbReadAccessToken` was read
+    // INSIDE the try wrapping `fetch`, so a server with no key threw where the catch
+    // could reach it, got rewrapped as "TMDB could not be reached", and reached the
+    // member as 503 "try again in a minute". It is not an outage: nobody is coming to
+    // fix TMDB, because TMDB is fine. Retrying is the one thing that cannot work.
+    //
+    // 500 is the honest answer -- this server is misconfigured -- and the route
+    // rethrows a non-`TmdbError` rather than catching it, so Next logs the cause.
+    asUser(ada)
+    delete process.env.TMDB_READ_ACCESS_TOKEN
+
+    await expect(search('heat')).rejects.toThrow(/TMDB_READ_ACCESS_TOKEN/u)
+    // And it never reached the network, so this was never TMDB's to answer.
+    expect(tmdbCalls).toEqual([])
   })
 
   it('marks a film the league has already played', async () => {

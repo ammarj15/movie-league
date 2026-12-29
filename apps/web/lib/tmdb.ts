@@ -36,6 +36,25 @@ export class TmdbError extends Error {
   override readonly name = 'TmdbError'
 }
 
+/**
+ * Raise, and say so in the server log on the way out.
+ *
+ * Every caller turns a `TmdbError` into a 503 carrying one fixed sentence, which is
+ * right for the member and useless for whoever has to fix it -- and until beta, that
+ * sentence was the only trace the failure left anywhere. Three routes caught this
+ * error and not one of them logged it, so a deployed site whose search had never once
+ * worked produced an empty log.
+ *
+ * `console.error` because that is what `lib/notifier.ts` does for the same class of
+ * failure, and because it is what reaches Vercel's runtime logs with no collector to
+ * set up. The path is named, never the query -- a member's search terms are theirs --
+ * and never the token, which is a header and not in the URL.
+ */
+function failed(path: string, detail: string): TmdbError {
+  console.error(`tmdb: ${path} ${detail}`)
+  return new TmdbError(`TMDB ${detail}`)
+}
+
 /** What a search result needs to be choosable: enough to recognise the film. */
 export interface FilmSearchResult {
   readonly tmdbId: number
@@ -118,11 +137,24 @@ async function get<T>(path: string, query: Record<string, string>): Promise<T | 
   const url = new URL(`${tmdbApiBase()}${path}`)
   for (const [key, value] of Object.entries(query)) url.searchParams.set(key, value)
 
+  // Read OUTSIDE the try, and this is the whole point of the line being here rather
+  // than inline in the headers below. `tmdbReadAccessToken` throws when the variable
+  // is unset; thrown inside the try it was caught by the `catch` and rewrapped as
+  // "TMDB could not be reached", which every caller turns into a 503 reading "try
+  // again in a minute". A server with no API key is not an outage and will not fix
+  // itself in a minute -- it is a deployment missing a variable, it stays broken
+  // until somebody sets one, and it has to reach the logs saying so. Out here it
+  // stays a plain Error, which the routes rethrow and Next logs as a 500.
+  //
+  // Found in beta: film search answered 503 on the deployed site for every query,
+  // with nothing in the logs, because this call was two lines further down.
+  const token = tmdbReadAccessToken()
+
   let response: Response
   try {
     response = await fetch(url.href, {
       headers: {
-        authorization: `Bearer ${tmdbReadAccessToken()}`,
+        authorization: `Bearer ${token}`,
         accept: 'application/json',
       },
       // TMDB's catalogue is not news. Letting Next cache identical queries keeps us
@@ -134,16 +166,23 @@ async function get<T>(path: string, query: Record<string, string>): Promise<T | 
     // Covers the timeout above as well as a refused connection or a DNS failure: all
     // of them are "TMDB did not answer", and all of them have to become a sentence
     // rather than an unhandled rejection in a route.
-    throw new TmdbError(`TMDB could not be reached: ${(error as Error).message}`)
+    throw failed(path, `could not be reached: ${(error as Error).message}`)
   }
 
   if (response.status === 404) return null
-  if (!response.ok) throw new TmdbError(`TMDB answered ${response.status}`)
+  // 401 is the one worth naming, because it is not an outage either: the token is
+  // present but wrong, expired, or revoked, and no amount of retrying fixes it.
+  if (!response.ok) {
+    throw failed(
+      path,
+      response.status === 401 ? 'rejected our token (401)' : `answered ${response.status}`,
+    )
+  }
 
   try {
     return (await response.json()) as T
   } catch {
-    throw new TmdbError('TMDB sent something that was not JSON')
+    throw failed(path, 'sent something that was not JSON')
   }
 }
 

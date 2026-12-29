@@ -21,7 +21,12 @@
  * is the substance of results night."
  */
 
-import { roundBreakdown, submittersAreVisible, type Award, type RoundPhase } from '@movie-league/core'
+import {
+  roundBreakdown,
+  submittersAreVisible,
+  type Award,
+  type RoundPhase,
+} from '@movie-league/core'
 import {
   listDisplayNames,
   listRoundResults,

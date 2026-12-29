@@ -25,9 +25,26 @@ export class ApiError extends Error {
   }
 }
 
-export async function send<T>(url: string, method: string, body?: unknown): Promise<T> {
+/**
+ * `signal` is for the one caller that can outrun itself: film search fires on every
+ * keystroke, so by the time "hea" comes back "heat" is already in flight and the older
+ * request is not merely uninteresting but actively wrong to render. Aborting it frees
+ * the socket as well as discarding the answer -- a phone on a slow connection has six
+ * of these open otherwise.
+ *
+ * An abort surfaces as `fetch`'s own `AbortError`, deliberately not wrapped in
+ * `ApiError`: it is not a refusal from our API, and a caller must be able to tell "I
+ * cancelled this" from "the server said no" without matching on a string.
+ */
+export async function send<T>(
+  url: string,
+  method: string,
+  body?: unknown,
+  signal?: AbortSignal,
+): Promise<T> {
   const response = await fetch(url, {
     method,
+    ...(signal ? { signal } : {}),
     ...(body === undefined
       ? {}
       : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),

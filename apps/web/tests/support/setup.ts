@@ -77,6 +77,15 @@ vi.mock('@/lib/supabase/server', async () => {
                 ? (state.auth.verifyOtp as (a: { type: string }) => unknown)(args)
                 : state.auth.verifyOtp,
             ),
+          // Records its argument for the same reason `verifyOtp` does. The scope is
+          // the whole decision here: Supabase defaults to `'global'`, which revokes
+          // every refresh token the user holds, so pressing "Sign out" on a laptop
+          // would sign them out of their phone. A mock that swallowed the argument
+          // would let that default come back without a test noticing.
+          signOut: (args?: { scope?: string }) => {
+            state.auth.signOutCalls.push(args?.scope ?? null)
+            return Promise.resolve({ error: null })
+          },
         },
       }),
   }

@@ -170,6 +170,17 @@ export const serialiseSeason = (season: SeasonRow) => ({
   dropLowest: season.dropLowest,
   status: season.status,
   startedAt: season.startedAt.toISOString(),
+  /**
+   * The prompts for rounds that have not been written yet.
+   *
+   * Visible to every member, not just the commissioner, and that is deliberate: a
+   * prompt is the question for a round nobody has submitted to, so knowing January's
+   * in December reveals nothing about anybody's film. SPEC.md § Visibility hides
+   * *submissions* and *who submitted them*; the questions were never the secret, and
+   * round 1's prompt has been on the league page since M4. Members seeing what is
+   * coming is most of the point -- it is how somebody plans what to watch.
+   */
+  plannedPrompts: season.plannedPrompts,
 })
 
 export interface SeasonContext {

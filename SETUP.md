@@ -308,6 +308,17 @@ Generate `CRON_SECRET` with `openssl rand -hex 32`. It's the bearer token protec
    (`https://<project>.vercel.app` until you have a domain) rather than the localhost value.
    Everything else is identical.
 
+   **All ten, and check the environment each one is enabled for.** A variable added to
+   Preview but not Production is the single most likely way for a feature to work on your
+   machine and fail for everybody else. Beta lost an evening to exactly this with
+   `TMDB_READ_ACCESS_TOKEN`: film search answered `503 Film search is unavailable right now.
+   Try again in a minute.` for every query, which is the sentence this app says when **TMDB**
+   is down, because the missing-variable error was being caught by the handler for a failed
+   network call. That is fixed — a missing key is now a 500 and the real reason is written to
+   the function logs — but the quickest check is still to open **Vercel → Logs**, search for
+   `tmdb:`, and redeploy after adding anything: environment variables are read by the running
+   function, and a variable added without a redeploy reaches nothing already deployed.
+
    **Once the domain in step 5 resolves, `NEXT_PUBLIC_SITE_URL` becomes
    `https://movieleague.club`** — no trailing slash. It is read at *build* time as well as
    run time, so changing it needs a redeploy before any email or OG card picks it up.

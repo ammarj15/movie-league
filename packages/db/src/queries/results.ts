@@ -98,16 +98,49 @@ export async function finaliseRound(db: Db, roundId: string, now: Date): Promise
     // which does not pass arbitrary startup parameters through.
     await tx.execute(sql`SET LOCAL idle_in_transaction_session_timeout = '15s'`)
 
+    // Which season owns this round. Read **without a lock**, and used for nothing but
+    // deciding which season row to lock on the next line -- every decision this
+    // function makes is taken from rows read after both locks are held.
+    const [owner] = await tx
+      .select({ seasonId: rounds.seasonId })
+      .from(rounds)
+      .where(eq(rounds.id, roundId))
+      .limit(1)
+    if (!owner) throw new RoundError('no such round')
+
+    /**
+     * **The season BEFORE the round, which is the lock order of this whole package.**
+     *
+     * `endSeasonEarly` below takes `seasons FOR UPDATE` and then every active round of
+     * that season; `appendRound` takes `seasons FOR UPDATE` first too. This function
+     * used to take the round and then write `seasons` -- an ABBA cycle, and therefore
+     * a `40P01 deadlock detected`, available whenever a finalisation and an
+     * end-season overlapped.
+     *
+     * It was latent before the prompt queue: the only seasons-side write was
+     * `endSeasonRow`, reached on the last round of a season alone. Taking the head of
+     * `planned_prompts` made it every finalisation that opens a round, which is most
+     * of them -- so the ordering was brought into line rather than left to luck. The
+     * deadlock would have surfaced as a 500 on somebody's page render, because
+     * finalisation is lazy and fires from a GET.
+     *
+     * The round lock is still taken, still here, and still the one `castBallot` takes
+     * -- DECISIONS.md § "M8 must take the same row lock `castBallot` takes" is
+     * untouched by this. `castBallot` never locks a season, so adding one above it
+     * closes a cycle rather than opening one.
+     */
+    const [season] = await tx
+      .select()
+      .from(seasons)
+      .where(eq(seasons.id, owner.seasonId))
+      .for('update')
+      .limit(1)
+    if (!season) throw new RoundError('no such season')
+
     const found = await roundWithZone(tx, roundId, true)
     if (!found) throw new RoundError('no such round')
 
     const { round, leagueId, timeZone } = found
-    const [season] = await tx
-      .select()
-      .from(seasons)
-      .where(eq(seasons.id, round.seasonId))
-      .limit(1)
-    if (!season) throw new RoundError('no such season')
 
     // Both terminal, and neither is a phase this can move. `already_finalised` is the
     // idempotent case SPEC.md asks for by name; a cancelled round never had results
@@ -193,10 +226,15 @@ export async function finaliseRound(db: Db, roundId: string, now: Date): Promise
  *
  * - a round already exists -- the commissioner appended one, or a cancellation left a
  *   replacement -- and is **rebased** from now rather than duplicated;
- * - the season is short of its planned length, so one is written, with no prompt. SPEC.md
- *   § Edge cases: "Round N+1 has no prompt when N finalises | Season stalls in
- *   `scheduled`; commissioner emailed daily until a prompt is set.";
+ * - the season is short of its planned length, so one is written;
  * - the season has had its rounds, and null says so.
+ *
+ * Either of the first two takes a prompt from `planned_prompts` if the round does not
+ * already have one -- which is where beta's "set all the rounds before the season
+ * starts" lands. A season whose queue has run dry behaves exactly as it always did:
+ * the round arrives unworded, SPEC.md § Edge cases applies ("Round N+1 has no prompt
+ * when N finalises | Season stalls in `scheduled`; commissioner emailed daily until a
+ * prompt is set"), and the stall is a choice the commissioner made rather than a gap.
  */
 async function openNextRound(
   tx: Db,
@@ -206,9 +244,14 @@ async function openNextRound(
 ): Promise<RoundRow | null> {
   const existing = await nextLiveRound(tx, season.id)
   if (existing) {
+    // Only when it has none. A replacement round the commissioner has already worded,
+    // or one appended with a prompt, must not have it overwritten by the queue -- the
+    // queue is a plan, and a prompt on a row is a decision that has been taken.
+    const prompt = existing.prompt ?? (await takeNextPrompt(tx, season.id))
+
     const [rebased] = await tx
       .update(rounds)
-      .set(planRound(now, timeZone))
+      .set({ ...planRound(now, timeZone), prompt })
       .where(eq(rounds.id, existing.id))
       .returning()
     if (!rebased) throw new RoundError('the next round could not be opened')
@@ -219,7 +262,46 @@ async function openNextRound(
     return null
   }
 
-  return appendRoundRow(tx, { seasonId: season.id, timeZone, now, prompt: null })
+  return appendRoundRow(tx, {
+    seasonId: season.id,
+    timeZone,
+    now,
+    prompt: await takeNextPrompt(tx, season.id),
+  })
+}
+
+/**
+ * Pop the head of a season's prompt queue, or null if it is empty.
+ *
+ * `FOR UPDATE` on the season row, so two transactions cannot read the same head and
+ * both take it -- which would skip a prompt and shift every later round's by one, a
+ * corruption nothing downstream could detect because every prompt is a plausible
+ * prompt for every round. `finaliseRound` already holds this exact lock, taken before
+ * the round's; re-acquiring a row lock the transaction holds costs nothing, and it
+ * keeps this function correct on its own terms rather than on its caller's.
+ *
+ * **Read and then write, not one `UPDATE ... RETURNING`.** The tempting single
+ * statement is `SET planned_prompts = planned_prompts[2:] RETURNING planned_prompts[1]`,
+ * and it is wrong: `RETURNING` is evaluated against the row as updated, so it hands
+ * back the prompt for the round *after* this one and the queue silently loses its head
+ * every time. Postgres 18 can say `RETURNING OLD.…`; Supabase is on 17.
+ *
+ * Safe as two statements because the caller is already inside `finaliseRound`'s
+ * transaction, and the lock above covers the gap between them.
+ */
+async function takeNextPrompt(tx: Db, seasonId: string): Promise<string | null> {
+  const [row] = await tx
+    .select({ prompts: seasons.plannedPrompts })
+    .from(seasons)
+    .where(eq(seasons.id, seasonId))
+    .for('update')
+    .limit(1)
+
+  const [next, ...rest] = row?.prompts ?? []
+  if (next === undefined) return null
+
+  await tx.update(seasons).set({ plannedPrompts: rest }).where(eq(seasons.id, seasonId))
+  return next
 }
 
 /**
@@ -250,6 +332,11 @@ async function endSeasonRow(
       status: seasonOutcome(played.length),
       endedAt: now,
       championIds: [...standings.championIds],
+      // A season that has ended has no rounds left to word, so anything still queued
+      // is a plan for rounds that will never exist. Left in place it rides on every
+      // response that serialises this season -- the league page and the archive both
+      // do -- as a list of questions nobody will ever be asked.
+      plannedPrompts: [],
     })
     .where(eq(seasons.id, season.id))
     .returning()
@@ -434,16 +521,14 @@ export async function listFinalisedRounds(
 /** The shape `seasonStandings` takes, from the shape the database holds. */
 export const toFinalisedRound = (round: FinalisedRoundResults): FinalisedRound => ({
   roundId: round.roundId,
-  results: round.results.map(
-    (row): MemberRoundResult => ({
-      userId: row.userId,
-      pointsReceived: row.pointsReceived,
-      filmsSkipped: row.filmsSkipped,
-      penalty: row.penalty,
-      score: row.score,
-      isRoundWinner: row.isRoundWinner,
-    }),
-  ),
+  results: round.results.map((row): MemberRoundResult => ({
+    userId: row.userId,
+    pointsReceived: row.pointsReceived,
+    filmsSkipped: row.filmsSkipped,
+    penalty: row.penalty,
+    score: row.score,
+    isRoundWinner: row.isRoundWinner,
+  })),
 })
 
 /**

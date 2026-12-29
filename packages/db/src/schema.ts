@@ -148,6 +148,26 @@ export const seasons = pgTable(
      * cancelled or expired round does not increment it.
      */
     plannedRounds: integer('planned_rounds').notNull().default(defaultSeasonRounds),
+    /**
+     * Prompts for the rounds that do not exist yet, oldest first.
+     *
+     * **A queue, not a column on each round, and that is the whole design.** Rounds
+     * materialise one at a time -- round N+1 is written when N finalises -- so there is
+     * nowhere to put round 4's prompt in January. Beta asked to word the whole season
+     * up front; the obvious answer, inserting all N rounds at once, does not survive
+     * contact with `roundPhase`, which returns `scheduled` only while `now <
+     * opens_at`. Rounds 3..N would sit on placeholder timestamps that `openNextRound`
+     * never rebases (it rebases the next round only), and one extension to round 1
+     * pushes the chain past them -- at which point round 3 derives as `submitting`
+     * alongside round 2. See DECISIONS.md.
+     *
+     * So the prompts wait here instead, and `openNextRound` takes the head of the
+     * queue as it writes each round. Phase derivation is untouched.
+     *
+     * Empty is the ordinary state: a commissioner who wants to decide month to month
+     * writes nothing here and gets SPEC.md's `prompt_needed` nudge, exactly as before.
+     */
+    plannedPrompts: text('planned_prompts').array().notNull().default([]),
     dropLowest: boolean('drop_lowest').notNull().default(true),
     status: seasonStatus('status'),
     /**
@@ -528,10 +548,7 @@ export const roundResults = pgTable(
     ),
     // "A round where everyone scores 0 has no winner" -- SPEC.md worked example F. The
     // converse is what is checkable row by row: a winner scored something.
-    check(
-      'round_results_a_winner_scored',
-      sql`NOT ${table.isRoundWinner} OR ${table.score} > 0`,
-    ),
+    check('round_results_a_winner_scored', sql`NOT ${table.isRoundWinner} OR ${table.score} > 0`),
     // No index beyond the primary key. Every read of this table filters on
     // `round_id`, which is the key's own prefix: `listRoundResults` drives off it and
     // joins INTO `league_members`, and `listFinalisedRounds` does the same across a

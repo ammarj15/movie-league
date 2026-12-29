@@ -54,6 +54,13 @@ export interface StartSeasonInput {
   readonly dropLowest: boolean
   /** Round 1's prompt. A round with no prompt cannot open, so a season cannot start without one. */
   readonly prompt: string
+  /**
+   * Prompts for rounds 2 onwards, in order, as far ahead as the commissioner cared to
+   * think. Short is fine and empty is fine: the queue runs out, and from there the
+   * season behaves exactly as it did before beta -- each round arrives unworded and
+   * SPEC.md's daily `prompt_needed` nudge asks for one.
+   */
+  readonly laterPrompts?: readonly string[]
   /** When round 1 opens, and therefore when the roster and drop-lowest lock. */
   readonly opensAt: Date
 }
@@ -114,6 +121,10 @@ export async function startSeason(db: Db, input: StartSeasonInput): Promise<Star
         leagueId: league.id,
         number: (previous?.number ?? 0) + 1,
         plannedRounds: input.plannedRounds,
+        // Round 1's prompt is NOT in the queue: it is written onto the round below,
+        // because round 1 exists. The queue holds only prompts with no round to be on
+        // yet, so its head is always the next round to be materialised.
+        plannedPrompts: [...(input.laterPrompts ?? [])],
         dropLowest: input.dropLowest,
         // Descriptive. The derivation reads round 1's opens_at, not this.
         settingsLockedAt: input.opensAt,
@@ -177,4 +188,65 @@ export async function getRunningSeason(db: Db, leagueId: string): Promise<Season
     .limit(1)
 
   return season ?? null
+}
+
+/**
+ * Rewrite a season's queue of prompts for rounds that do not exist yet.
+ *
+ * The whole queue at once rather than one entry, because that is the edit a
+ * commissioner actually makes: they are looking at a list of the rest of the season and
+ * moving things around in it. A per-index write would need an index to be stable, and
+ * it is not -- every finalisation pops the head and shifts everything down by one.
+ *
+ * **Only the unwritten rounds.** A round that exists has its own `prompt` column and is
+ * changed through `setPrompt`, which rebases its timestamps; this touches nothing that
+ * has a round, so it cannot rewrite the question a member has already submitted an
+ * answer to. The route is what checks that the season is still running.
+ */
+export async function setPlannedPrompts(
+  db: Db,
+  seasonId: string,
+  prompts: readonly string[],
+  /**
+   * The queue the editor was looking at when they started.
+   *
+   * **A compare-and-swap, not a blind write, and this is the hazard it closes.**
+   * `takeNextPrompt` pops the head whenever a round is written -- and finalisation is
+   * lazy, so it fires on any member's page load, at any moment. A commissioner whose
+   * page rendered `['b', 'c']` a minute ago, and who presses Save after round N+1 has
+   * taken `'b'`, would write `['b', 'c']` back over `['c']` and hand the league a
+   * prompt it has just played. That is precisely the "skip a prompt and shift every
+   * later round's by one" corruption `takeNextPrompt`'s row lock exists to prevent,
+   * arriving through the one door a row lock cannot cover: a stale client.
+   *
+   * Undetectable afterwards, too, because every prompt is a plausible prompt for every
+   * round. So the caller sends what it believes is there, and a mismatch is refused.
+   */
+  expected: readonly string[],
+): Promise<SeasonRow> {
+  return db.transaction(async (tx) => {
+    const [current] = await tx
+      .select({ plannedPrompts: seasons.plannedPrompts })
+      .from(seasons)
+      .where(eq(seasons.id, seasonId))
+      .for('update')
+      .limit(1)
+    if (!current) throw new SeasonError('no such season')
+
+    const same =
+      current.plannedPrompts.length === expected.length &&
+      current.plannedPrompts.every((one, at) => one === expected[at])
+    if (!same) {
+      throw new SeasonError('the rounds ahead changed while you were editing them')
+    }
+
+    const [season] = await tx
+      .update(seasons)
+      .set({ plannedPrompts: [...prompts] })
+      .where(eq(seasons.id, seasonId))
+      .returning()
+    if (!season) throw new SeasonError('no such season')
+
+    return season
+  })
 }

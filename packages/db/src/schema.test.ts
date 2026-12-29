@@ -698,7 +698,9 @@ describe('round results', () => {
   it('accepts a member who scored nothing and did not win', async () => {
     const [row] = await harness.db
       .insert(roundResults)
-      .values(result({ pointsReceived: 3, filmsSkipped: 2, penalty: 4, score: 0, isRoundWinner: false }))
+      .values(
+        result({ pointsReceived: 3, filmsSkipped: 2, penalty: 4, score: 0, isRoundWinner: false }),
+      )
       .returning()
 
     // SPEC.md worked example C's member D: their film really did receive points, and
