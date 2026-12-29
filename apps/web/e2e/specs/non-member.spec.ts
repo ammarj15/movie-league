@@ -41,7 +41,20 @@ test('a signed-in stranger gets 404 from every league URL there is', async ({ br
   )
 
   await test.step('the pages say the same thing a missing page would', async () => {
-    for (const path of [`/leagues/${league.id}`, `/rounds/${round.id}`]) {
+    // **The status, not the words on the page.** M11 found out why that distinction is
+    // worth the assertion: a `loading.tsx` added at `app/leagues/` put every route
+    // beneath it behind a Suspense boundary, so the response began streaming -- and a
+    // streamed response has already sent `200` by the time `notFound()` runs. The page
+    // still *said* "Nothing here", and `/leagues/:id` still *looked* refused. Only the
+    // status gave it away.
+    //
+    // The archive is in this list because of that: it was the one league URL nothing
+    // checked, and it is the same shape of route as the two that broke.
+    for (const path of [
+      `/leagues/${league.id}`,
+      `/leagues/${league.id}/seasons`,
+      `/rounds/${round.id}`,
+    ]) {
       const response = await stranger.page.goto(path)
       expect(response?.status(), `GET ${path}`).toBe(404)
     }

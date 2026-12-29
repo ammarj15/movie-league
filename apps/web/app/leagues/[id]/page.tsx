@@ -1,5 +1,6 @@
 import Link from 'next/link'
 import { notFound, redirect } from 'next/navigation'
+import { Suspense } from 'react'
 import {
   getLeagueForMember,
   getMySubmission,
@@ -18,6 +19,8 @@ import { InvitePanel } from './invite-panel'
 import { Roster, type RosterMember } from './roster'
 import { RoundPanel } from './round-panel'
 import { SeasonSetup } from './season-setup'
+import { PageShell } from '@/app/shell'
+import { Bar, ListSkeleton, Loading, Panel } from '@/app/skeleton'
 
 export default async function LeaguePage({ params }: { params: Promise<{ id: string }> }) {
   const userId = await getSessionUserId()
@@ -32,24 +35,7 @@ export default async function LeaguePage({ params }: { params: Promise<{ id: str
 
   const needed = membersNeededToStartSeason(league.memberCount)
   const isCommissioner = league.myRole === 'commissioner'
-
-  // The same call the API makes, so the page and `GET /api/leagues/:id` cannot
-  // disagree about what round the league is on -- and so a page load is one of the
-  // two things that materialises a replacement for an expired round.
   const instant = now()
-  // Also the request that finalises a round whose voting has closed -- SPEC.md
-  // § "Finalisation is lazy and idempotent", whichever comes first. So the standings
-  // read below include it rather than lagging a page load behind.
-  const current = await resolveCurrentRound(getDb(), league.id, instant)
-  const mySubmission = current ? await getMySubmission(getDb(), current.round.id, userId) : null
-
-  // The newest season that HAS a table, not the running one and not simply the newest.
-  // Finalising the last round ends a season and leaves no current round, so reading the
-  // running season would blank the table at the moment somebody came to look at it --
-  // and a season whose first round has not finalised yet would hide the one before it
-  // for weeks.
-  const standings = await latestStandings(getDb(), league.id)
-  const hasSeasons = (await listSeasons(getDb(), league.id)).length > 0
 
   // The roster locks when round 1 OPENS, not when a season is created -- a season
   // scheduled but not yet open still lets the commissioner change who is in it.
@@ -71,7 +57,7 @@ export default async function LeaguePage({ params }: { params: Promise<{ id: str
   }))
 
   return (
-    <main className="mx-auto flex min-h-dvh w-full max-w-md flex-col gap-8 px-5 py-10">
+    <PageShell>
       <div>
         <Link href="/leagues" className="text-sm underline underline-offset-4 opacity-70">
           All leagues
@@ -85,30 +71,113 @@ export default async function LeaguePage({ params }: { params: Promise<{ id: str
         </p>
       </div>
 
-      <Roster
-        leagueId={league.id}
-        members={members}
-        viewerId={userId}
-        viewerIsCommissioner={isCommissioner}
-        rosterLocked={rosterLocked}
-        maxMembers={league.maxMembers}
-      />
+      {/*
+        One column below `lg`, two above it. The split is by *tempo*, not by importance:
+        the left is the thing with a deadline on it -- the round, and the table the round
+        feeds -- and the right is the league's furniture, which changes between seasons
+        and not during one.
 
-      {standings ? (
-        <Leaderboard standings={standings} leagueId={league.id} />
-      ) : (
-        // The archive link lives inside the leaderboard, so a league with seasons but
-        // no table yet would have no way to reach it at all.
-        hasSeasons && (
-          <Link
-            href={`/leagues/${league.id}/seasons`}
-            className="text-sm underline underline-offset-4 opacity-70"
-          >
-            Past seasons
-          </Link>
-        )
-      )}
+        It is also why the round panel now comes **first** at every width, where the
+        roster used to. Splitting a page into columns forces a source order, and of the
+        two available this is the better phone page: the round is what a member opened
+        the app for, and the roster was three names and a scroll in front of it.
+      */}
+      <div className="flex flex-col gap-8 lg:grid lg:grid-cols-[minmax(0,1fr)_20rem] lg:items-start lg:gap-10">
+        <Suspense
+          fallback={
+            <Loading>
+              <Panel>
+                <Bar className="h-5 w-32" />
+                <Bar className="h-4 w-3/4" />
+                <Bar className="h-12 w-full" />
+              </Panel>
+              <ListSkeleton />
+            </Loading>
+          }
+        >
+          <RoundAndTable
+            leagueId={league.id}
+            userId={userId}
+            instant={instant}
+            isCommissioner={isCommissioner}
+            membersNeeded={needed}
+          />
+        </Suspense>
 
+        <aside className="flex flex-col gap-8">
+          <Roster
+            leagueId={league.id}
+            members={members}
+            viewerId={userId}
+            viewerIsCommissioner={isCommissioner}
+            rosterLocked={rosterLocked}
+            maxMembers={league.maxMembers}
+          />
+
+          <InvitePanel
+            leagueId={league.id}
+            inviteCode={league.inviteCode}
+            canRotate={isCommissioner}
+          />
+
+          {/* Kicking, handing over and leaving are all refused once the roster locks. */}
+          {isCommissioner && !rosterLocked && (
+            <CommissionerControls
+              leagueId={league.id}
+              others={members.filter((member) => member.userId !== userId)}
+            />
+          )}
+        </aside>
+      </div>
+    </PageShell>
+  )
+}
+
+/**
+ * Everything on this page that takes a query: the round, the table, and the archive
+ * link under it.
+ *
+ * Suspended rather than awaited in the page, so the league's name, roster and invite
+ * code -- all of which came back with the membership check -- are on screen while this
+ * is still running. `resolveCurrentRound` is the slowest call in the app: it derives the
+ * phase, and on the way past it may finalise a round whose voting has closed or
+ * materialise a replacement for one that expired.
+ *
+ * **A `<Suspense>` here, and never a `loading.tsx`.** A loading file would wrap this
+ * route *and every route below it* in a boundary, which makes the response stream -- and
+ * a streamed response has already sent `200` by the time the `notFound()` above runs.
+ * That is exactly what happened: a single `app/leagues/loading.tsx` turned every "a
+ * league you are not in" into a 200 with a 404 page inside it, and `non-member.spec.ts`
+ * is what caught it. See DECISIONS.md.
+ */
+async function RoundAndTable({
+  leagueId,
+  userId,
+  instant,
+  isCommissioner,
+  membersNeeded,
+}: {
+  leagueId: string
+  userId: string
+  instant: Date
+  isCommissioner: boolean
+  membersNeeded: number
+}) {
+  // The same call the API makes, so the page and `GET /api/leagues/:id` cannot disagree
+  // about what round the league is on.
+  const current = await resolveCurrentRound(getDb(), leagueId, instant)
+  const mySubmission = current ? await getMySubmission(getDb(), current.round.id, userId) : null
+
+  // The newest season that HAS a table, not the running one and not simply the newest.
+  // Finalising the last round ends a season and leaves no current round, so reading the
+  // running season would blank the table at the moment somebody came to look at it --
+  // and a season whose first round has not finalised yet would hide the one before it
+  // for weeks.
+  const standings = await latestStandings(getDb(), leagueId)
+  const hasSeasons = (await listSeasons(getDb(), leagueId)).length > 0
+
+  return (
+    <div className="flex flex-col gap-8">
       {current ? (
         <RoundPanel
           round={{
@@ -124,8 +193,8 @@ export default async function LeaguePage({ params }: { params: Promise<{ id: str
             extensionIndex: current.schedule.extensionIndex,
             submissionCount: current.submissionCount,
             activeMembers: current.activeMembers,
-            // Whether, not which: the league page lists every member beside this, and
-            // a film title here next to a roster is one step from an attribution.
+            // Whether, not which: the league page lists every member beside this, and a
+            // film title here next to a roster is one step from an attribution.
             hasMySubmission: mySubmission !== null,
           }}
           seasonId={current.season.id}
@@ -133,40 +202,38 @@ export default async function LeaguePage({ params }: { params: Promise<{ id: str
           viewerIsCommissioner={isCommissioner}
           suggestedPrompt={current.suggestedPrompt}
         />
+      ) : isCommissioner ? (
+        <SeasonSetup leagueId={leagueId} membersNeeded={membersNeeded} />
       ) : (
-        isCommissioner && <SeasonSetup leagueId={league.id} membersNeeded={needed} />
+        /*
+          The member's half of the same sentence, and the only place they are told it.
+          `SeasonSetup` carries the identical wording for the commissioner, so rendering
+          both would put the same line on one screen twice -- which is what M10's suite
+          walked into, refusing to pick between two matches. It lives here rather than
+          under the invite panel so the left column is never empty: a two-column page
+          with nothing in the column that matters reads as a page that failed to load.
+        */
+        <p className="text-sm opacity-70">
+          {membersNeeded > 0
+            ? `${membersNeeded} more ${membersNeeded === 1 ? 'member' : 'members'} before a season can start.`
+            : 'Enough members to start a season.'}
+        </p>
       )}
 
-      <div className="flex flex-col gap-2">
-        <InvitePanel
-          leagueId={league.id}
-          inviteCode={league.inviteCode}
-          canRotate={isCommissioner}
-        />
-        {/*
-          Not for the commissioner, who is already being told. `SeasonSetup` renders
-          below for them and carries the same sentence word for word, so both appeared
-          on one screen -- twice within a phone's height, which is where M10's
-          end-to-end suite walked into it and refused to pick between two identical
-          matches. A member sees no setup form, so for them this is the only place the
-          count appears at all.
-        */}
-        {!current && !isCommissioner && (
-          <p className="text-sm opacity-70">
-            {needed > 0
-              ? `${needed} more ${needed === 1 ? 'member' : 'members'} before a season can start.`
-              : 'Enough members to start a season.'}
-          </p>
-        )}
-      </div>
-
-      {/* Kicking, handing over and leaving are all refused once the roster locks. */}
-      {isCommissioner && !rosterLocked && (
-        <CommissionerControls
-          leagueId={league.id}
-          others={members.filter((member) => member.userId !== userId)}
-        />
+      {standings ? (
+        <Leaderboard standings={standings} leagueId={leagueId} />
+      ) : (
+        // The archive link lives inside the leaderboard, so a league with seasons but no
+        // table yet would have no way to reach it at all.
+        hasSeasons && (
+          <Link
+            href={`/leagues/${leagueId}/seasons`}
+            className="text-sm underline underline-offset-4 opacity-70"
+          >
+            Past seasons
+          </Link>
+        )
       )}
-    </main>
+    </div>
   )
 }

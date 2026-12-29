@@ -1,8 +1,11 @@
 import Link from 'next/link'
 import { redirect } from 'next/navigation'
+import { Suspense } from 'react'
 import { listLeaguesForUser } from '@movie-league/db'
 import { getSessionUserId } from '@/lib/auth'
 import { getDb } from '@/lib/db'
+import { PageShell } from '@/app/shell'
+import { ListSkeleton, Loading } from '@/app/skeleton'
 import { CreateLeagueForm } from './create-league-form'
 
 /**
@@ -12,43 +15,63 @@ import { CreateLeagueForm } from './create-league-form'
  * this obeys: the page renders rows, it does not decide anything. The API exists so a
  * mobile client has the same capabilities, not so the web app has to make a round trip
  * to its own server to read a list.
+ *
+ * The heading and the create form are here, and the list is suspended behind them: a
+ * member arriving with nothing to do but make a league should not wait on a query whose
+ * answer is "none" to be offered the form.
  */
 export default async function LeaguesPage() {
   const userId = await getSessionUserId()
   if (!userId) redirect('/sign-in')
 
-  const leagues = await listLeaguesForUser(getDb(), userId)
-
   return (
-    <main className="mx-auto flex min-h-dvh w-full max-w-md flex-col gap-8 px-5 py-10">
+    <PageShell>
       <h1 className="text-2xl font-semibold tracking-tight">Your leagues</h1>
 
-      {leagues.length === 0 ? (
-        <p className="text-sm opacity-70">
-          You are not in a league yet. Create one, then invite three to four friends.
-        </p>
-      ) : (
-        <ul className="flex flex-col gap-2">
-          {leagues.map((league) => (
-            <li key={league.id}>
-              <Link
-                href={`/leagues/${league.id}`}
-                className="border-ink/15 flex min-h-12 items-center justify-between gap-3 rounded-lg border px-4 py-3"
-              >
-                <span className="font-medium">{league.name}</span>
-                <span className="text-sm whitespace-nowrap opacity-60 tabular-nums">
-                  {league.memberCount} of {league.maxMembers}
-                </span>
-              </Link>
-            </li>
-          ))}
-        </ul>
-      )}
+      <Suspense
+        fallback={
+          <Loading>
+            <ListSkeleton rows={2} />
+          </Loading>
+        }
+      >
+        <Leagues userId={userId} />
+      </Suspense>
 
       <section className="flex flex-col gap-3">
         <h2 className="text-base font-medium">Start a new league</h2>
         <CreateLeagueForm />
       </section>
-    </main>
+    </PageShell>
+  )
+}
+
+async function Leagues({ userId }: { userId: string }) {
+  const leagues = await listLeaguesForUser(getDb(), userId)
+
+  if (leagues.length === 0) {
+    return (
+      <p className="text-sm opacity-70">
+        You are not in a league yet. Create one, then invite three to four friends.
+      </p>
+    )
+  }
+
+  return (
+    <ul className="flex flex-col gap-2">
+      {leagues.map((league) => (
+        <li key={league.id}>
+          <Link
+            href={`/leagues/${league.id}`}
+            className="border-ink/15 flex min-h-12 items-center justify-between gap-3 rounded-lg border px-4 py-3"
+          >
+            <span className="font-medium">{league.name}</span>
+            <span className="text-sm whitespace-nowrap opacity-60 tabular-nums">
+              {league.memberCount} of {league.maxMembers}
+            </span>
+          </Link>
+        </li>
+      ))}
+    </ul>
   )
 }

@@ -1085,13 +1085,191 @@ four things, all now fixed:
 
 ## M11 — Responsive polish and launch
 
-- Mobile-first layout verified at 375px, 768px, 1280px.
-- Round chat "coming in v2" placeholder in the round view.
-- Empty, loading, and error states on every page.
-- TMDB attribution in About/Credits per their terms.
+The last milestone before real people use it. Nothing new the league can *do* — what
+changes is that every page has a layout above 448px, a state for every way a request can
+go, and a credits page the TMDB terms require.
 
-**Verify:** Screenshots at all three widths for every page. Lighthouse run on the deployed
-site. A real league played through one round by real people.
+### What is actually missing, as of M10
+
+Worth saying plainly, because three of the four bullets below were already half-built:
+
+- **Every page is its own hand-written column**, in seven places -- six `max-w-md` and
+  the sign-in form at `max-w-sm`, which nobody had noticed because there was nowhere to
+  notice it from. At 375px that is the design; at 1280px it is a phone-width ribbon with
+  830px of nothing beside it.
+- **There are no route-level states at all.** No `loading.tsx`, no `error.tsx`, no
+  `not-found.tsx` — so every `notFound()` in the app renders Next's unstyled black-on-white
+  404, and a thrown query renders its unstyled error page. The *in-page* states are good
+  (every client component has its `role="alert"`); it is the routes that have none.
+- **The round-chat placeholder already exists**, added with the round view. Nothing to do.
+- **TMDB attribution is on the round page only.** Their terms want it wherever their data
+  is shown, and there is no About or Credits page for it to live on.
+
+### Pieces
+
+**A page shell, instead of eight copies of one.** `app/shell.tsx` carries `PageShell`,
+with two widths: `narrow` for the pages that are a single form (sign in, join, the
+invite landing), which do not get better by growing, and `wide` for the pages that are a
+league or a round. Wide grows `max-w-md` → `sm:max-w-2xl` → `lg:max-w-5xl`. The breakpoints
+are Tailwind's own `sm` (640) and `lg` (1024), which is what puts 768 in the middle band
+and 1280 in the top one.
+
+**Two columns at `lg`, and only there.** The league page becomes a main column (round
+panel, leaderboard) and an `aside` (roster, invite, commissioner controls). Every panel was
+already a self-contained `<section>`, so this is a wrapper and not a rewrite — but
+splitting a page into columns *forces* a source order, and the round panel now comes first
+where the roster used to. That is a real change to the phone layout, taken deliberately:
+the round is the only thing on the page with a deadline on it.
+
+**The round page needed three layouts, not two.** The first version split it in two
+whatever the phase, which at 1280 put one line of text in a column of its own beside an
+empty half-screen — a page that reads as having failed to load. What it does now is decided
+by what the phase actually puts on the page: a narrow centred column while it is taking
+films, one full-width column with the films three across while it is being watched, and two
+columns once there is a ballot or a results table to put beside them. The lineup follows:
+1-up → `sm:grid-cols-2` → three across when it has the width, one when it is sharing.
+
+**The route-level states.**
+
+| File | What it answers |
+|---|---|
+| `app/not-found.tsx` | Every `notFound()` in the app — a league that is not yours, a round that is not there, a URL that was never a page. One wording for all of them, because telling them apart is what rule 1 of § Visibility forbids. |
+| `app/error.tsx` | A query that threw. Carries `reset()`, and says nothing about what failed — not the message, not the digest. |
+| `app/global-error.tsx` | The same, for a throw in the root layout, where there is no shell left to render into. Ships its own `<html>`. |
+
+**And no `loading.tsx`, which is this milestone's finding.** The plan above called for four
+of them. They cost the app a security property; see below. The skeletons live in a
+`<Suspense>` *inside* each page instead, placed after the membership check.
+
+**`/about`.** What the league is, how scoring works in three lines, the round-chat note,
+and the credits: the TMDB logo and sentence their terms name, and JustWatch named as the
+source of the streaming data — which until now appeared only on a film card that has
+loaded providers. Reachable from a footer on every page, which is also where the TMDB
+notice now lives, rather than on the round page alone.
+
+**Launch metadata.** An icon (there is no favicon at all today), `theme-color` matched to
+the two `--color-paper` values, `metadataBase` and an `openGraph` block so a link pasted
+into a group chat says what it is. Not a PWA manifest: the Expo app is the mobile story,
+and SPEC.md § Out of scope keeps it that way.
+
+### Verify
+
+- **`responsive.spec.ts`**: every page, at 375 / 768 / 1280, asserting that the document
+  never scrolls sideways and that no element inside `<main>` runs past the right edge —
+  the second of those catches the child that overflows inside a parent which clips it, and
+  so hides the evidence. It also asserts the league page actually *is* two columns above
+  `lg` and one below, by measuring them. Eleven pages × three widths = 33 screenshots
+  into `e2e/.results/responsive/`, and the round is walked through watching → voting →
+  finalised rather than photographed once, because it has three layouts.
+- **The 404 is asserted as a status**, not as the words on the page. That distinction is
+  what caught the `loading.tsx` defect.
+- `pnpm verify` green, the full Playwright suite green.
+- **Lighthouse against the deployed site**, now that deployment protection is off. On the
+  M11 preview build, mobile preset, `/sign-in` and `/about` both:
+
+  | Performance | Accessibility | Best Practices | SEO |
+  |---|---|---|---|
+  | 100 | 100 | 100 | 63 |
+
+  Desktop preset on `/about` is the same four numbers. Two of them need their reasons
+  stated rather than admired:
+
+  - **Best Practices was 96 before this milestone**, and the single deduction was a
+    console error: `GET /favicon.ico 404`. There was no icon in the repo at all. Lighthouse
+    found that on its own, before `app/icon.svg` was deployed.
+  - **SEO 63 is two different things stacked.** `/sign-in` is `noindex` because we say so,
+    and will score this in production too. `/about` is not — it opts back in — but Vercel
+    puts `x-robots-tag: noindex` on *preview* deployments at the edge, which overrides the
+    page's own `<meta name="robots" content="index, follow">`. So this number cannot be
+    measured properly until the branch is on production, and only `/about` will move.
+  - Performance's remaining diagnostics are the render-blocking stylesheet (4 KB, 150 ms)
+    and Next's own legacy-JS polyfills. Neither is worth a change: the stylesheet is the
+    page, and the polyfill set is the framework's.
+- **A real league played through one round by real people.** The user's, and the only part
+  of this plan that cannot be automated.
+
+### What this milestone found
+
+- **A `loading.tsx` at `app/leagues/` turned every private league into a 200.** A loading
+  file wraps its own segment *and every route beneath it* in a Suspense boundary, so
+  `/leagues/:id` streamed — and a streamed response has sent its status line long before
+  `notFound()` runs. The page still said "Nothing here" and the API still answered 404;
+  only the HTTP status was wrong. `non-member.spec.ts` asserts the status rather than the
+  copy, which is the only reason it was caught. DECISIONS.md § Things we got wrong.
+- **The seasons archive was the one league URL no spec checked.** Same shape of route as
+  the two that broke, and it broke with them. It is in the 404 list now.
+- **React's hydration runtime contains the string `Chi`** — in `removeChild` and
+  `firstChild`. `hidden-submitters.spec.ts` checks that a member's display name appears
+  nowhere in the page's bytes, and one of the fixture members is called Chi, so the moment
+  the round page started streaming that assertion failed on React's own code. It passes
+  again now that nothing streams on that page, but the collision is latent: a raw
+  substring search for a short name over a whole HTML document will find it in places that
+  are not a leak. Worth knowing before somebody adds a member called Ada to a page that
+  mentions `loadAdapter`.
+- **Lighthouse found the missing favicon independently.** A `/favicon.ico` 404 was the
+  only console error on the deployed site, and the only thing standing between it and 100
+  on Best Practices. `app/icon.svg` was already in this milestone for other reasons.
+- **The sidebar needed 20rem, not 18.** At 18 the invite panel's "Copy invite link"
+  wrapped onto two lines. Found in a screenshot, which is what the screenshots are for.
+
+### What the pre-review caught
+
+A fresh read-only subagent checked the diff against SPEC.md before this went up. It cleared
+the visibility rules, the architecture rules and the JustWatch attribution, and found
+eleven things. All are fixed:
+
+- **`/about` shipped a doubled title.** The page set `About and credits — Movie League`
+  and the root layout's `template` appended the app's name again, so the tab read
+  `About and credits — Movie League — Movie League`. Caught by reading the built HTML on
+  disk rather than the source, which is the only place it was visible.
+- **The TMDB sentence was on `/about` twice** — once retyped into Credits, once in the
+  footer below it. The same duplication this milestone had already recorded as a mistake
+  with the round-chat placeholder, two sections further up the same file. Credits now
+  renders `<TmdbAttribution />` itself, which is also what SETUP.md § 4 asks for (the
+  logo *and* the sentence, in an About/Credits section), and the footer stands down on
+  that one page.
+- **Nothing enforced "no `loading.tsx`".** The fix for this milestone's headline defect
+  was a convention, and the only thing that would catch a breach is Playwright — a
+  separate command and a separate CI job. `tests/no-route-loading.test.ts` walks `app/`
+  the way `client-boundary.test.ts` walks imports, so `pnpm verify` now fails on a
+  loading file before a build is ever made. Proven by adding one back and watching it go
+  red.
+- **The overflow check never looked at the header or the footer.** It iterated `main *`,
+  and the two elements this milestone added are siblings of `<main>`. It walks the whole
+  body now.
+- **`/join/[code]` was photographed at no width**, though the diff changed it. Its refusal
+  branch is in the spec's page list now — the branch worth having, since a code this
+  viewer could redeem would redirect them into a league they are already in.
+- **Two comments described code that is no longer there**: one in the responsive spec
+  still named `loading.tsx`, the file this milestone deleted on purpose, and one on the
+  round page still explained a `!= null` the refactor had replaced.
+- **"Eight places" was seven**, and one of the seven was `max-w-sm`, not `max-w-md` — so
+  the column this milestone set out to unify was not even uniform. Both PLAN.md and
+  `shell.tsx` said otherwise.
+- **`TmdbAttribution` still took a `className`** whose last caller the diff had removed.
+- **The `/about` `noindex` override was claimed but not shown run.** It is now: `curl` on
+  the deployed preview returns `<meta name="robots" content="index, follow"/>` for
+  `/about` and `noindex, nofollow` elsewhere. Vercel's edge still stamps `x-robots-tag:
+  noindex` over the top of it on preview deployments, which is why the Lighthouse SEO
+  number still cannot be read there.
+
+### Known, and left alone
+
+- **`error.tsx` and `global-error.tsx` are rendered by no test.** Driving them means
+  making a query fail on purpose, and the only ways to do that are a test-only failure
+  path in production code or a fixture that kills Postgres mid-run. The first is the
+  thing CLAUDE.md's "no authentication bypass anywhere in the repo" rules out by
+  analogy; the second makes every later spec in a single-worker run depend on a database
+  coming back. So they are reviewed and not proven, and that is said here rather than
+  implied by a green suite.
+- **`/join/[code]` has no loading state either**, for the round page's reason: it awaits
+  `resolveJoin` to decide whether to `redirect` an existing member into the league, and a
+  redirect has to be decided before anything is sent.
+- **A raw substring search for a short display name over a whole HTML document is
+  fragile.** `hidden-submitters.spec.ts` does one, and React's hydration runtime contains
+  `Chi` inside `removeChild`. It passes today because the round page does not stream. The
+  test is right about what it wants and was not touched; the note is here so the next
+  person to see it fail looks at `firstChild` before looking for a leak.
 
 ---
 

@@ -182,9 +182,6 @@ export function RoundPanel({
         </p>
       )}
 
-      {/* The round view's chat thread is v2 -- SPEC.md § Out of scope. */}
-      <p className="text-xs opacity-40">Round chat is coming in v2.</p>
-
       {viewerIsCommissioner && (
         <div className="flex flex-col gap-2">
           {round.prompt === null && (

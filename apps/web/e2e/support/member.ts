@@ -14,7 +14,13 @@
  * would use and is no less end-to-end for not being clicked.
  */
 
-import { expect, type APIResponse, type Browser, type Page } from '@playwright/test'
+import {
+  expect,
+  type APIResponse,
+  type Browser,
+  type BrowserContextOptions,
+  type Page,
+} from '@playwright/test'
 import { inviteCodeAlphabet, inviteCodeLength } from '@movie-league/core'
 import { signInCode } from '../fixtures/gotrue'
 import type { CatalogueFilm } from '../fixtures/catalogue'
@@ -38,9 +44,13 @@ export async function signIn(
   baseUrl: string,
   email: string,
   displayName: string,
-  options: { landOn?: string } = {},
+  options: { landOn?: string; context?: BrowserContextOptions } = {},
 ): Promise<Member> {
-  const context = await browser.newContext({ baseURL: baseUrl })
+  // `browser.newContext()` here *does* pick up the project's `use` block -- checked, not
+  // assumed -- so a member signed in with no override is at the 375px viewport every
+  // other spec runs at. `options.context` is for `responsive.spec.ts`, which is the one
+  // spec whose subject is the viewport and therefore the one that has to set its own.
+  const context = await browser.newContext({ baseURL: baseUrl, ...options.context })
   const page = await context.newPage()
   await blockPosterRequests(page)
 
