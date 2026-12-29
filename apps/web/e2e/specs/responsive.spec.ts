@@ -166,10 +166,14 @@ const contextFor = (width: Width) => ({
 /** Go there, wait for it to be the page rather than its skeleton, check it, keep it. */
 async function shoot(page: Page, width: Width, name: string, path: string) {
   await page.goto(path)
-  // The heading is the signal that the page's awaited work is done. On the two pages
-  // that suspend their slow half, it is also what says the skeleton has been replaced
-  // by the thing it stood in for -- a screenshot taken before it would be of grey bars.
+  // The heading says the page's own awaited work is done.
   await expect(page.getByRole('heading').first()).toBeVisible()
+  // The skeletons say the rest of it is. These are two different moments, and this
+  // used to assert only the first: on `/leagues` the heading sits *outside* the
+  // Suspense boundary, so all three of that page's screenshots were of grey bars and
+  // its overflow check was measuring placeholders rather than the forms they stood in
+  // for. A page with nothing suspended passes this instantly.
+  await expect(page.locator('[data-loading]')).toHaveCount(0)
 
   await expectNoSidewaysScroll(page, `${name} at ${width.label}`)
   await page.screenshot({

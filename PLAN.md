@@ -1273,6 +1273,42 @@ eleven things. All are fixed:
 
 ---
 
+## After M11, before the beta
+
+Not a milestone. Small things found while getting the domain and the deployment ready for
+real people, each verified the same way everything else here is.
+
+- **A display name can be changed.** `PATCH /api/me` shipped in M1 and SPEC.md § API outline
+  has always called it "set **or change**", but its only caller was the third step of the
+  sign-in form — so a name typed once, in a hurry, on a phone was permanent, and it is the
+  label on every roster, leaderboard and results table. `/leagues` now carries a "Your name"
+  section. The rename is retroactive, because `profiles.display_name` is the single copy and
+  `round_results` stores user ids; frozen scoring is untouched.
+
+  **Verify:** `pnpm verify` green. `sign-in-and-join.spec.ts` renames a member whose name was
+  fat-fingered at sign-in and asserts the *commissioner's* roster shows the new one, that the
+  stored name is what comes back (`  Bruno   Hamill  ` → `Bruno Hamill`), and that it survives
+  a reload rather than living in React state.
+
+  **What it found:** `Display name` stopped being a unique label the moment this shipped, and
+  `e2e/support/member.ts` was racing that field against the navigation to decide whether a
+  sign-in had been asked for a name. For a returning member the race could have resolved
+  against the *destination* page one render after landing, then typed into a settings form and
+  waited for a Continue button that is not on it. Both the helper and the spec that asserts
+  the step was skipped now key on the step's own prompt. The existing spec failed loudly
+  rather than flaking, which is the only reason it was found immediately.
+
+- **M11's `/leagues` screenshots were of the loading state.** `responsive.spec.ts` waited for
+  the first heading before measuring and photographing a page, on the stated grounds that the
+  heading is what replaces the skeleton. On `/leagues` the heading is *outside* the Suspense
+  boundary, so all three of that page's screenshots were grey bars and its overflow check was
+  measuring placeholders rather than the two forms on it. Found by opening the 375px
+  screenshot to check the new section was in it, and it was not. `Loading` now carries a
+  `data-loading` attribute and `shoot` waits for every one of them to go; the re-run shows
+  the real page at all three widths.
+
+---
+
 ## Sequencing notes
 
 - M2 can be built in parallel with M1 — `packages/core` has no dependencies.
