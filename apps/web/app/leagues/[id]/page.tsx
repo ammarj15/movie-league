@@ -18,6 +18,7 @@ import { InvitePanel } from './invite-panel'
 import { Roster, type RosterMember } from './roster'
 import { RoundPanel } from './round-panel'
 import { SeasonSetup } from './season-setup'
+import { PageShell } from '@/app/shell'
 
 export default async function LeaguePage({ params }: { params: Promise<{ id: string }> }) {
   const userId = await getSessionUserId()
@@ -71,7 +72,7 @@ export default async function LeaguePage({ params }: { params: Promise<{ id: str
   }))
 
   return (
-    <main className="mx-auto flex min-h-dvh w-full max-w-md flex-col gap-8 px-5 py-10">
+    <PageShell>
       <div>
         <Link href="/leagues" className="text-sm underline underline-offset-4 opacity-70">
           All leagues
@@ -85,88 +86,103 @@ export default async function LeaguePage({ params }: { params: Promise<{ id: str
         </p>
       </div>
 
-      <Roster
-        leagueId={league.id}
-        members={members}
-        viewerId={userId}
-        viewerIsCommissioner={isCommissioner}
-        rosterLocked={rosterLocked}
-        maxMembers={league.maxMembers}
-      />
+      {/*
+        One column below `lg`, two above it. The split is by *tempo*, not by importance:
+        the left is the thing with a deadline on it -- the round, and the table the round
+        feeds -- and the right is the league's furniture, which changes between seasons
+        and not during one.
 
-      {standings ? (
-        <Leaderboard standings={standings} leagueId={league.id} />
-      ) : (
-        // The archive link lives inside the leaderboard, so a league with seasons but
-        // no table yet would have no way to reach it at all.
-        hasSeasons && (
-          <Link
-            href={`/leagues/${league.id}/seasons`}
-            className="text-sm underline underline-offset-4 opacity-70"
-          >
-            Past seasons
-          </Link>
-        )
-      )}
+        It is also why the round panel now comes **first** at every width, where the
+        roster used to. Splitting a page into columns forces a source order, and of the
+        two available this is the better phone page: the round is what a member opened
+        the app for, and the roster was three names and a scroll in front of it.
+      */}
+      <div className="flex flex-col gap-8 lg:grid lg:grid-cols-[minmax(0,1fr)_18rem] lg:items-start lg:gap-10">
+        <div className="flex flex-col gap-8">
+          {current ? (
+            <RoundPanel
+              round={{
+                id: current.round.id,
+                index: current.round.index,
+                prompt: current.round.prompt,
+                phase: current.phase,
+                timeZone: current.timeZone,
+                submissionClosesAt: current.schedule.submissionCloses.toISOString(),
+                votingOpensAt: current.schedule.votingOpens.toISOString(),
+                votingClosesAt: current.schedule.votingCloses.toISOString(),
+                expiresAt: current.schedule.backstop.toISOString(),
+                extensionIndex: current.schedule.extensionIndex,
+                submissionCount: current.submissionCount,
+                activeMembers: current.activeMembers,
+                // Whether, not which: the league page lists every member beside this, and
+                // a film title here next to a roster is one step from an attribution.
+                hasMySubmission: mySubmission !== null,
+              }}
+              seasonId={current.season.id}
+              plannedRounds={current.season.plannedRounds}
+              viewerIsCommissioner={isCommissioner}
+              suggestedPrompt={current.suggestedPrompt}
+            />
+          ) : isCommissioner ? (
+            <SeasonSetup leagueId={league.id} membersNeeded={needed} />
+          ) : (
+            /*
+              The member's half of the same sentence, and the only place they are told
+              it. `SeasonSetup` carries the identical wording for the commissioner, so
+              rendering both would put the same line on one screen twice -- which is
+              what M10's suite walked into, refusing to pick between two matches. It
+              lives here rather than under the invite panel so the left column is never
+              empty: a two-column page with nothing in the column that matters reads as
+              a page that failed to load.
+            */
+            <p className="text-sm opacity-70">
+              {needed > 0
+                ? `${needed} more ${needed === 1 ? 'member' : 'members'} before a season can start.`
+                : 'Enough members to start a season.'}
+            </p>
+          )}
 
-      {current ? (
-        <RoundPanel
-          round={{
-            id: current.round.id,
-            index: current.round.index,
-            prompt: current.round.prompt,
-            phase: current.phase,
-            timeZone: current.timeZone,
-            submissionClosesAt: current.schedule.submissionCloses.toISOString(),
-            votingOpensAt: current.schedule.votingOpens.toISOString(),
-            votingClosesAt: current.schedule.votingCloses.toISOString(),
-            expiresAt: current.schedule.backstop.toISOString(),
-            extensionIndex: current.schedule.extensionIndex,
-            submissionCount: current.submissionCount,
-            activeMembers: current.activeMembers,
-            // Whether, not which: the league page lists every member beside this, and
-            // a film title here next to a roster is one step from an attribution.
-            hasMySubmission: mySubmission !== null,
-          }}
-          seasonId={current.season.id}
-          plannedRounds={current.season.plannedRounds}
-          viewerIsCommissioner={isCommissioner}
-          suggestedPrompt={current.suggestedPrompt}
-        />
-      ) : (
-        isCommissioner && <SeasonSetup leagueId={league.id} membersNeeded={needed} />
-      )}
+          {standings ? (
+            <Leaderboard standings={standings} leagueId={league.id} />
+          ) : (
+            // The archive link lives inside the leaderboard, so a league with seasons but
+            // no table yet would have no way to reach it at all.
+            hasSeasons && (
+              <Link
+                href={`/leagues/${league.id}/seasons`}
+                className="text-sm underline underline-offset-4 opacity-70"
+              >
+                Past seasons
+              </Link>
+            )
+          )}
+        </div>
 
-      <div className="flex flex-col gap-2">
-        <InvitePanel
-          leagueId={league.id}
-          inviteCode={league.inviteCode}
-          canRotate={isCommissioner}
-        />
-        {/*
-          Not for the commissioner, who is already being told. `SeasonSetup` renders
-          below for them and carries the same sentence word for word, so both appeared
-          on one screen -- twice within a phone's height, which is where M10's
-          end-to-end suite walked into it and refused to pick between two identical
-          matches. A member sees no setup form, so for them this is the only place the
-          count appears at all.
-        */}
-        {!current && !isCommissioner && (
-          <p className="text-sm opacity-70">
-            {needed > 0
-              ? `${needed} more ${needed === 1 ? 'member' : 'members'} before a season can start.`
-              : 'Enough members to start a season.'}
-          </p>
-        )}
+        <aside className="flex flex-col gap-8">
+          <Roster
+            leagueId={league.id}
+            members={members}
+            viewerId={userId}
+            viewerIsCommissioner={isCommissioner}
+            rosterLocked={rosterLocked}
+            maxMembers={league.maxMembers}
+          />
+
+          <InvitePanel
+            leagueId={league.id}
+            inviteCode={league.inviteCode}
+            canRotate={isCommissioner}
+          />
+
+          {/* Kicking, handing over and leaving are all refused once the roster locks. */}
+          {isCommissioner && !rosterLocked && (
+            <CommissionerControls
+              leagueId={league.id}
+              others={members.filter((member) => member.userId !== userId)}
+            />
+          )}
+        </aside>
       </div>
-
-      {/* Kicking, handing over and leaving are all refused once the roster locks. */}
-      {isCommissioner && !rosterLocked && (
-        <CommissionerControls
-          leagueId={league.id}
-          others={members.filter((member) => member.userId !== userId)}
-        />
-      )}
-    </main>
+    </PageShell>
   )
 }

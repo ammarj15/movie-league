@@ -3,6 +3,7 @@ import { redirect } from 'next/navigation'
 import { listLeaguesForUser } from '@movie-league/db'
 import { getSessionUserId } from '@/lib/auth'
 import { getDb } from '@/lib/db'
+import { PageShell } from '@/app/shell'
 import { CreateLeagueForm } from './create-league-form'
 
 /**
@@ -20,7 +21,7 @@ export default async function LeaguesPage() {
   const leagues = await listLeaguesForUser(getDb(), userId)
 
   return (
-    <main className="mx-auto flex min-h-dvh w-full max-w-md flex-col gap-8 px-5 py-10">
+    <PageShell>
       <h1 className="text-2xl font-semibold tracking-tight">Your leagues</h1>
 
       {leagues.length === 0 ? (
@@ -49,6 +50,6 @@ export default async function LeaguesPage() {
         <h2 className="text-base font-medium">Start a new league</h2>
         <CreateLeagueForm />
       </section>
-    </main>
+    </PageShell>
   )
 }

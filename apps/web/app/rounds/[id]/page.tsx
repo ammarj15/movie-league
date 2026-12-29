@@ -3,7 +3,7 @@ import { notFound, redirect } from 'next/navigation'
 import { getSessionUserId } from '@/lib/auth'
 import { now } from '@/lib/clock'
 import { readRoundForMember, serialiseRound } from '@/lib/api/seasons'
-import { TmdbAttribution } from '@/app/tmdb-attribution'
+import { PageShell } from '@/app/shell'
 import { canRecordWatch, canSubmitBallot, submittersAreVisible } from '@movie-league/core'
 import { buildResults } from '@/lib/api/results'
 import { getDb } from '@/lib/db'
@@ -39,6 +39,11 @@ export default async function RoundPage({ params }: { params: Promise<{ id: stri
   // that has closed still sees what they ranked, or that they did not vote.
   const votingHasStarted = phase !== 'watching'
 
+  // Both the second column and the condition for having one. Hoisted so the layout and
+  // the thing it lays out cannot disagree -- and as a value rather than a boolean, so
+  // the check that decides the grid is the same one that narrows the type below.
+  const lineup = view.lineup ?? null
+
   // Built here rather than fetched from `/api/rounds/:id/results`, for the reason
   // DECISIONS.md § "Pages read through the query layer" gives: the page and the route
   // go through the same builder, so neither can redact differently from the other.
@@ -46,7 +51,7 @@ export default async function RoundPage({ params }: { params: Promise<{ id: stri
   const results = await buildResults(getDb(), round.id, phase)
 
   return (
-    <main className="mx-auto flex min-h-dvh w-full max-w-md flex-col gap-8 px-5 py-10">
+    <PageShell>
       <div>
         <Link
           href={`/leagues/${league.id}`}
@@ -62,64 +67,88 @@ export default async function RoundPage({ params }: { params: Promise<{ id: stri
         )}
       </div>
 
-      {phase === 'submitting' ? (
-        <SubmissionPanel round={view} />
-      ) : (
-        <section className="border-ink/15 flex flex-col gap-2 rounded-xl border p-4">
-          <p className="text-sm opacity-70">{whatIsHappening(phase)}</p>
-          {view.mySubmission && (
-            <p className="text-sm">
-              You picked <span className="font-medium">{view.mySubmission.film.title}</span>
-              {view.mySubmission.film.releaseYear ? ` (${view.mySubmission.film.releaseYear})` : ''}
-              .
-            </p>
+      {/*
+        One column below `lg`, two above it: what this member does about the round on
+        the left, the films themselves on the right. The division is the page's own --
+        the left is a form or a ballot or a table of scores, all of which read better
+        narrow, and the right is a stack of cards that does not.
+
+        The source order is the phone's, top to bottom, so the single column is
+        unchanged and the suite that drives it at 375px is still driving the real page.
+
+        Two columns only while there is a lineup to put in the second one. A round still
+        taking films has one panel on it, and half a page of nothing beside a search box
+        reads as a page that failed to load rather than as a layout.
+      */}
+      <div
+        className={
+          lineup
+            ? 'flex flex-col gap-8 lg:grid lg:grid-cols-2 lg:items-start lg:gap-10'
+            : 'flex flex-col gap-8'
+        }
+      >
+        <div className="flex flex-col gap-8">
+          {phase === 'submitting' ? (
+            <SubmissionPanel round={view} />
+          ) : (
+            <section className="border-ink/15 flex flex-col gap-2 rounded-xl border p-4">
+              <p className="text-sm opacity-70">{whatIsHappening(phase)}</p>
+              {view.mySubmission && (
+                <p className="text-sm">
+                  You picked <span className="font-medium">{view.mySubmission.film.title}</span>
+                  {view.mySubmission.film.releaseYear
+                    ? ` (${view.mySubmission.film.releaseYear})`
+                    : ''}
+                  .
+                </p>
+              )}
+            </section>
           )}
-        </section>
-      )}
 
-      {/*
-        The ballot sits above the lineup from the moment voting opens: it is the thing
-        a member came to the page to do, and SPEC.md § Vote step 3 wants the skip cost
-        in front of them rather than below three film cards. `view.ballot` carries
-        their own ranking and two counts, and nothing about anybody else.
-      */}
-      {votingHasStarted && view.lineup != null && view.ballot != null && (
-        <Ballot
-          roundId={round.id}
-          films={view.lineup}
-          ballot={view.ballot}
-          open={canSubmitBallot(phase)}
-        />
-      )}
+          {/*
+            The ballot sits above the lineup from the moment voting opens: it is the
+            thing a member came to the page to do, and SPEC.md § Vote step 3 wants the
+            skip cost in front of them rather than below three film cards.
+            `view.ballot` carries their own ranking and two counts, and nothing about
+            anybody else.
+          */}
+          {votingHasStarted && lineup !== null && view.ballot != null && (
+            <Ballot
+              roundId={round.id}
+              films={lineup}
+              ballot={view.ballot}
+              open={canSubmitBallot(phase)}
+            />
+          )}
 
-      {/*
-        Above the lineup once there is one: on results night the table IS the page,
-        and the films below it are what a member reads next. The ballot sat here for
-        the same reason while voting was open, and by now there is no ballot to cast.
-      */}
-      {results && <Results results={results} />}
+          {/*
+            Above the lineup once there is one: on results night the table IS the page,
+            and the films beside it are what a member reads next. The ballot sat here
+            for the same reason while voting was open, and by now there is none to cast.
+          */}
+          {results && <Results results={results} />}
+        </div>
 
-      {/*
-        Null means there is no lineup to show yet, not an empty one -- the API's
-        redaction, not a decision taken here. A page that rendered "no films" over a
-        hidden lineup would be its own kind of lie. `!= null` rather than `!== null`
-        because `serialiseRound` also omits the key entirely in the league page's
-        projection, and this page should render nothing in both cases.
-      */}
-      {view.lineup != null && (
-        <Lineup
-          roundId={round.id}
-          films={view.lineup}
-          canReact={canRecordWatch(phase)}
-          revealed={submittersAreVisible(phase)}
-        />
-      )}
+        {/*
+          Null means there is no lineup to show yet, not an empty one -- the API's
+          redaction, not a decision taken here. A page that rendered "no films" over a
+          hidden lineup would be its own kind of lie. `!= null` rather than `!== null`
+          because `serialiseRound` also omits the key entirely in the league page's
+          projection, and this page should render nothing in both cases.
+        */}
+        {lineup && (
+          <Lineup
+            roundId={round.id}
+            films={lineup}
+            canReact={canRecordWatch(phase)}
+            revealed={submittersAreVisible(phase)}
+          />
+        )}
+      </div>
 
       {/* SPEC.md § Out of scope: round chat is v2, and the round view carries the note. */}
       <p className="text-xs opacity-40">Round chat is coming in v2.</p>
-
-      <TmdbAttribution className="mt-auto" />
-    </main>
+    </PageShell>
   )
 }
 

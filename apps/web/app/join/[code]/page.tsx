@@ -2,6 +2,7 @@ import Link from 'next/link'
 import { redirect } from 'next/navigation'
 import { getSessionUserId } from '@/lib/auth'
 import { joinRefusalMessage, resolveJoin } from '@/lib/api/join'
+import { PageShell } from '@/app/shell'
 import { JoinButton } from './join-button'
 
 /**
@@ -31,7 +32,7 @@ export default async function JoinByCodePage({ params }: { params: Promise<{ cod
   if (view.state === 'already_member') redirect(`/leagues/${view.league.id}`)
 
   return (
-    <Shell>
+    <PageShell width="narrow" centred>
       <div>
         <p className="text-sm opacity-70">You have been invited to</p>
         <h1 className="mt-1 text-2xl font-semibold tracking-tight">{view.league.name}</h1>
@@ -51,7 +52,7 @@ export default async function JoinByCodePage({ params }: { params: Promise<{ cod
       <Link href="/leagues" className="text-sm underline underline-offset-4 opacity-70">
         Your leagues
       </Link>
-    </Shell>
+    </PageShell>
   )
 }
 
@@ -61,7 +62,7 @@ export default async function JoinByCodePage({ params }: { params: Promise<{ cod
  */
 function NoSuchCode() {
   return (
-    <Shell>
+    <PageShell width="narrow" centred>
       <div>
         <h1 className="text-2xl font-semibold tracking-tight">That invite did not work</h1>
         <p className="mt-2 text-sm opacity-70">
@@ -73,12 +74,6 @@ function NoSuchCode() {
       <Link href="/join" className="text-sm underline underline-offset-4 opacity-70">
         Enter a code by hand
       </Link>
-    </Shell>
+    </PageShell>
   )
 }
-
-const Shell = ({ children }: { children: React.ReactNode }) => (
-  <main className="mx-auto flex min-h-dvh w-full max-w-md flex-col justify-center gap-6 px-5 py-12">
-    {children}
-  </main>
-)

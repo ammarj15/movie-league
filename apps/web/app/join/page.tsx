@@ -1,6 +1,7 @@
 import Link from 'next/link'
 import { redirect } from 'next/navigation'
 import { getSessionUserId } from '@/lib/auth'
+import { PageShell } from '@/app/shell'
 import { JoinCodeForm } from './join-code-form'
 
 /**
@@ -13,7 +14,7 @@ export default async function JoinPage() {
   if (!userId) redirect('/sign-in?next=/join')
 
   return (
-    <main className="mx-auto flex min-h-dvh w-full max-w-md flex-col justify-center gap-6 px-5 py-12">
+    <PageShell width="narrow" centred>
       <div>
         <h1 className="text-2xl font-semibold tracking-tight">Join a league</h1>
         <p className="mt-1 text-sm opacity-70">
@@ -26,6 +27,6 @@ export default async function JoinPage() {
       <Link href="/leagues" className="text-sm underline underline-offset-4 opacity-70">
         Your leagues
       </Link>
-    </main>
+    </PageShell>
   )
 }

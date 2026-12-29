@@ -6,6 +6,7 @@ import { getDb } from '@/lib/db'
 import { now } from '@/lib/clock'
 import { isUuid } from '@/lib/api/respond'
 import { buildStandings } from '@/lib/api/standings'
+import { PageShell } from '@/app/shell'
 import { Leaderboard } from '../leaderboard'
 
 /**
@@ -49,7 +50,7 @@ export default async function SeasonsPage({ params }: { params: Promise<{ id: st
   )
 
   return (
-    <main className="mx-auto flex min-h-dvh w-full max-w-md flex-col gap-8 px-5 py-10">
+    <PageShell>
       <div>
         <Link
           href={`/leagues/${league.id}`}
@@ -83,6 +84,6 @@ export default async function SeasonsPage({ params }: { params: Promise<{ id: st
           </section>
         ),
       )}
-    </main>
+    </PageShell>
   )
 }

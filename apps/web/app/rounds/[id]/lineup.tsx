@@ -85,7 +85,14 @@ export function Lineup({
         </p>
       </div>
 
-      <ul className="flex flex-col gap-4">
+      {/*
+        One card per row on a phone, two across the middle band, and back to one inside
+        the round page's left-hand column at `lg` -- that column is narrower than the
+        whole shell is at `sm`, so the same two-up that fits a tablet would not fit it.
+        A grid rather than a flex column because the cards are different heights and a
+        grid row is as tall as its tallest cell, which is what keeps the two sides level.
+      */}
+      <ul className="grid gap-4 sm:grid-cols-2 lg:grid-cols-1">
         {films.map((entry) => (
           <li key={entry.submissionId}>
             <FilmCard roundId={roundId} entry={entry} canReact={canReact} />

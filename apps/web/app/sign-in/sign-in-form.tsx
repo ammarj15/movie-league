@@ -5,6 +5,7 @@ import { useState } from 'react'
 import { displayNameMaxLength } from '@movie-league/core'
 import { otpMaxLength, otpMinLength } from '@/lib/otp'
 import { post, patch } from '@/lib/client/api'
+import { PageShell } from '@/app/shell'
 
 type Step = 'email' | 'code' | 'name'
 
@@ -69,7 +70,7 @@ export function SignInForm({ next }: { next: string }) {
     })
 
   return (
-    <main className="mx-auto flex min-h-dvh w-full max-w-sm flex-col justify-center gap-6 px-5 py-12">
+    <PageShell width="narrow" centred>
       <div>
         <h1 className="text-2xl font-semibold tracking-tight">Movie League</h1>
         <p className="mt-1 text-sm opacity-70">{prompts[step]}</p>
@@ -135,7 +136,7 @@ export function SignInForm({ next }: { next: string }) {
           {error}
         </p>
       )}
-    </main>
+    </PageShell>
   )
 }
 
