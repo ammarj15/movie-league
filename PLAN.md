@@ -1085,13 +1085,74 @@ four things, all now fixed:
 
 ## M11 — Responsive polish and launch
 
-- Mobile-first layout verified at 375px, 768px, 1280px.
-- Round chat "coming in v2" placeholder in the round view.
-- Empty, loading, and error states on every page.
-- TMDB attribution in About/Credits per their terms.
+The last milestone before real people use it. Nothing new the league can *do* — what
+changes is that every page has a layout above 448px, a state for every way a request can
+go, and a credits page the TMDB terms require.
 
-**Verify:** Screenshots at all three widths for every page. Lighthouse run on the deployed
-site. A real league played through one round by real people.
+### What is actually missing, as of M10
+
+Worth saying plainly, because three of the four bullets below were already half-built:
+
+- **Every page is one `max-w-md` column**, written out by hand in eight places. At 375px
+  that is the design; at 1280px it is a phone-width ribbon with 830px of nothing beside
+  it.
+- **There are no route-level states at all.** No `loading.tsx`, no `error.tsx`, no
+  `not-found.tsx` — so every `notFound()` in the app renders Next's unstyled black-on-white
+  404, and a thrown query renders its unstyled error page. The *in-page* states are good
+  (every client component has its `role="alert"`); it is the routes that have none.
+- **The round-chat placeholder already exists**, added with the round view. Nothing to do.
+- **TMDB attribution is on the round page only.** Their terms want it wherever their data
+  is shown, and there is no About or Credits page for it to live on.
+
+### Pieces
+
+**A page shell, instead of eight copies of one.** `app/shell.tsx` carries `PageShell`,
+with two widths: `narrow` for the pages that are a single form (sign in, join, the
+invite landing), which do not get better by growing, and `wide` for the pages that are a
+league or a round. Wide grows `max-w-md` → `sm:max-w-2xl` → `lg:max-w-5xl`. The breakpoints
+are Tailwind's own `sm` (640) and `lg` (1024), which is what puts 768 in the middle band
+and 1280 in the top one.
+
+**Two columns at `lg`, and only there.** The league page becomes `main` (round panel,
+leaderboard) and `aside` (roster, invite, commissioner controls); the round page becomes
+`main` (submission or ballot, results) and `aside` (the round's own state). Every panel is
+already a self-contained `<section>`, so this is a wrapper and not a rewrite. The lineup
+goes 1-up → `sm:grid-cols-2` → `lg:grid-cols-3`. **Source order is the mobile order**, so
+the 375px column is unchanged and M10's twelve specs keep passing against it.
+
+**The four route-level states.**
+
+| File | What it answers |
+|---|---|
+| `app/not-found.tsx` | Every `notFound()` in the app — a league that is not yours, a round that is not there, a URL that was never a page. One wording for all of them, because telling them apart is what rule 1 of § Visibility forbids. |
+| `app/error.tsx` | A query that threw. Carries `reset()`, and says nothing about what failed. |
+| `app/global-error.tsx` | The same, for a throw in the root layout, where there is no shell left to render into. Ships its own `<html>`. |
+| `loading.tsx` ×4 | `/leagues`, `/leagues/[id]`, `/leagues/[id]/seasons`, `/rounds/[id]` — the four pages that await Postgres. Skeletons at the shape of the page, not a spinner. |
+
+**`/about`.** What the league is, how scoring works in three lines, the round-chat note,
+and the credits: the TMDB logo and sentence their terms name, and JustWatch named as the
+source of the streaming data — which until now appeared only on a film card that has
+loaded providers. Reachable from a footer on every page, which is also where the TMDB
+notice now lives, rather than on the round page alone.
+
+**Launch metadata.** An icon (there is no favicon at all today), `theme-color` matched to
+the two `--color-paper` values, `metadataBase` and an `openGraph` block so a link pasted
+into a group chat says what it is. Not a PWA manifest: the Expo app is the mobile story,
+and SPEC.md § Out of scope keeps it that way.
+
+### Verify
+
+- **`responsive.spec.ts`**: every page, at 375 / 768 / 1280, asserting the document never
+  scrolls horizontally (`scrollWidth <= clientWidth`) and that the primary control is
+  still at least 44px tall. A screenshot per page per width is written to
+  `e2e/.results/responsive/`, which is the milestone's evidence rather than a decoration.
+- **The 404 and the error page are driven**, not eyeballed: a signed-in member asking for
+  a league that is not theirs must get our page, not Next's.
+- `pnpm verify` green, the full Playwright suite green.
+- **Lighthouse against the deployed site**, now that deployment protection is off, with
+  all four scores recorded here.
+- **A real league played through one round by real people.** This one is the user's, and
+  it is the only part of this plan that cannot be automated.
 
 ---
 
