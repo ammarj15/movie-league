@@ -34,6 +34,17 @@ export const metadata: Metadata = {
   // An invite link is pasted into a group chat, which is the one place a card is read.
   twitter: { card: 'summary' },
   /**
+   * Every page is canonical to itself, on the one host `metadataBase` names.
+   *
+   * The domain answers on both `movieleague.club` and `www.movieleague.club` -- Vercel
+   * serves the app at each rather than redirecting one into the other -- so `/about`,
+   * the single page in here that opts into being indexed, exists at two URLs. A
+   * relative canonical resolves against `metadataBase`, which is read from
+   * `NEXT_PUBLIC_SITE_URL`, so whichever host that variable names is the one a search
+   * engine is told to keep. Nothing else needs to agree with it.
+   */
+  alternates: { canonical: './' },
+  /**
    * Nothing is indexable by default, and pages opt in.
    *
    * SPEC.md § Out of scope rules out public or discoverable leagues, and the risk is
