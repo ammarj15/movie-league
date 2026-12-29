@@ -84,8 +84,11 @@ export default function AboutPage() {
           </li>
           <li>
             Ranking a film can never cost you, and a ranked film never receives less from you than a
-            skipped one. Not voting at all scores zero, which is the same as submitting a ballot
-            that ranks nothing.
+            skipped one.
+          </li>
+          <li>
+            Not voting scores zero. A ballot has to rank at least one film — one that ranked nothing
+            would be indistinguishable from never having voted, and it would score the same anyway.
           </li>
           <li>
             A round needs {minSubmissionsPerRound} films to run. If everyone scores zero, the round
