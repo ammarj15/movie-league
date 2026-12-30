@@ -1326,6 +1326,80 @@ real people, each verified the same way everything else here is.
 
 ---
 
+## Beta — the first real league, and the six things it found
+
+Not a milestone: the app was feature-complete at M11, and this is what happened when a
+person who had not built it tried to use it. All six were found in one sitting, in order,
+until the fifth stopped play entirely.
+
+**Film search answered 503 for every query.** `lib/tmdb.ts` read the API token *inside* the
+`try` wrapping `fetch`, so a server with no `TMDB_READ_ACCESS_TOKEN` threw where the
+catch-all for "the network failed" could reach it — and all three routes that catch a
+`TmdbError` turn it into "Film search is unavailable right now. Try again in a minute." A
+deployment missing a variable was indistinguishable from an upstream outage. Worse, nothing
+logged it: three routes caught the error and all three discarded it, so a feature that had
+never once worked in production produced an empty log. The token is read before the `try`
+now (missing → 500, which is honest), and every `TmdbError` is raised through one helper
+that `console.error`s first. DECISIONS.md § Things we got wrong.
+
+**There was no way to sign out.** Not a broken button — no button. `proxy.ts` refreshes the
+token on every request, so a session renewed itself indefinitely and the only exit was
+clearing site data by hand. `POST /api/auth/sign-out` now, with `scope: 'local'` rather than
+Supabase's default `'global'`, which would sign a member out of their phone because they
+signed out on a laptop.
+
+**`/join` was linked from nowhere.** The page and `/join/[code]` have both worked since M3.
+A member holding a code had nowhere to type it.
+
+**The display-name form was at the bottom of `/leagues`,** under the create-a-league form,
+which is not where anybody looks for a setting. It is at `/settings` now.
+
+The last three all wanted the same home — the empty right-hand side of the header — and got
+it: an account menu with Settings, Join a league, About and Sign out. The first version of
+it awaited `getProfile` in `app/shell.tsx` and `client-boundary.test.ts` failed with
+`shell.tsx imports @/lib/db`: the shell is rendered by two `'use client'` files, so it ships
+to the browser. The menu reads `GET /api/me` instead.
+
+**Search needed a button press.** It searches as you type now — 300ms debounce, two
+characters minimum, superseded requests aborted rather than merely ignored. The naive
+version is one request per keystroke, which is eleven for "collateral" on a shared TMDB rate
+limit. React's own `set-state-in-effect` lint rejected the first attempt, correctly: the
+results are derived from whether the last answer still matches what is in the box, so
+clearing the field needs no `setResults(null)` at all.
+
+**Only round 1 could be worded.** `startSeason` inserted exactly one round, and rounds 2..N
+materialised one a month as each finalised — so a commissioner with the whole season in
+their head on a Sunday had to come back monthly to type one line. The season setup form now
+takes a prompt per planned round, and they stay editable for every round that has not
+opened.
+
+The obvious implementation — insert all N rounds up front — does not survive `roundPhase`,
+and the trap is worth the paragraph: a round with a prompt is `scheduled` only while
+`now < opens_at`, and `openNextRound` rebases *the next round only*. Rounds 3..N would keep
+placeholder timestamps, and one extension to round 1 slides the chain past them — at which
+point round 3 derives as `submitting` alongside round 2. The prompts wait in a queue on the
+season instead (`seasons.planned_prompts`), popped as each round is written. Phase
+derivation is untouched. DECISIONS.md has the rejected alternatives.
+
+**And one adjacent bug, found on the way:** `POST /api/leagues/:id/seasons` and
+`POST /api/seasons/:id/rounds` both validated a prompt with `validateLeagueName`, so a
+commissioner wording a round in a sentence was told "league name cannot exceed 60
+characters" — the wrong field, and a limit SPEC.md never set for prompts. M4 added
+`validatePrompt` and fixed `PATCH /api/rounds/:id`; it left the other two callers behind.
+
+**Deploying this needs the migration first.** `0011_season_prompt_queue.sql` adds
+`seasons.planned_prompts`, and the season queries `select()` every column — so code
+deployed ahead of the migration asks for a column that is not there and every season read
+fails. Run `pnpm db:migrate` against the live project, *then* push.
+
+**Verify:** `pnpm verify` green. New tests, each failing against the old code: the missing
+TMDB key is a 500 and never reaches the network; sign-out ends the session locally and
+answers 200 with no session; the prompt queue feeds rounds in order, stalls when dry, and
+never overwrites a prompt a round already has. Playwright drives the renamed flow through
+the header menu, signs out and finds the league gone, and searches by typing alone.
+
+---
+
 ## Sequencing notes
 
 - M2 can be built in parallel with M1 — `packages/core` has no dependencies.

@@ -105,6 +105,48 @@ async function league(members: readonly string[], plannedRounds = 6) {
 }
 
 /**
+ * A fresh league whose season has prompts queued for the rounds that do not exist yet,
+ * with round 1 already filled.
+ *
+ * It rebuilds the harness because the `beforeEach` above has already started a season
+ * without a queue, and a league may only have one running at a time. Round 1's three
+ * films are picked here as well: the module-level submission ids belong to the harness
+ * that is being thrown away, and `exampleD` votes with them.
+ */
+async function leagueWithQueue(laterPrompts: readonly string[], plannedRounds = 6) {
+  await harness.close()
+  harness = await createTestDb()
+
+  for (const userId of [ada, grace, alan]) {
+    await harness.db.insert(profiles).values({ id: userId, displayName: `Member ${userId.at(-1)}` })
+  }
+
+  const created = await createLeague(harness.db, {
+    name: 'Thursday Film Club',
+    commissionerId: ada,
+    timeZone,
+    inviteCode: 'ABC234',
+  })
+  leagueId = created.id
+  for (const userId of [grace, alan]) await joinLeague(harness.db, { leagueId, userId })
+
+  const started = await startSeason(harness.db, {
+    leagueId,
+    plannedRounds,
+    dropLowest: true,
+    prompt: 'best heist movie',
+    laterPrompts,
+    opensAt,
+  })
+  seasonId = started.season.id
+  roundOne = started.round
+
+  adasFilm = await pick(ada, heat, submittedAt)
+  gracesFilm = await pick(grace, ronin, submittedAt)
+  alansFilm = await pick(alan, godfather, submittedAt)
+}
+
+/**
  * SPEC.md worked example D's three ballots: A ranks [B, C], B ranks [A, C], C ranks
  * [A, B]. Scores come out 4, 3, 2 with A the winner, and no skips anywhere.
  */
@@ -246,6 +288,74 @@ describe('what finalisation opens next', () => {
     expect(all[1]!.prompt).toBeNull()
   })
 
+  it('takes the next queued prompt when it writes the round', async () => {
+    // Beta's "set all the rounds before the season starts". The prompts for rounds
+    // that do not exist yet wait on the season, and each is taken as its round is
+    // written -- so the stall above happens only when the commissioner chose it.
+    await leagueWithQueue(['best sequel', 'best film under 90 minutes'])
+    await exampleD()
+    await finaliseRound(harness.db, roundOne.id, whileVoting)
+
+    const all = await listRounds(harness.db, seasonId)
+    expect(all[1]!.prompt).toBe('best sequel')
+    // Popped, not copied: the head is gone and the next round's is now at the front.
+    expect((await readSeason()).plannedPrompts).toEqual(['best film under 90 minutes'])
+  })
+
+  it('feeds the queue to successive rounds in order, and stalls once it is dry', async () => {
+    // The ordering is the whole contract: a queue read without being popped would put
+    // round 2's question on every round, and a pop that returned the post-update row
+    // would skip one. Three rounds and a two-entry queue catches both.
+    await leagueWithQueue(['best sequel', 'best film under 90 minutes'])
+
+    const prompts: (string | null)[] = []
+    for (let round = 1; round <= 3; round++) {
+      const current = (await listRounds(harness.db, seasonId)).at(-1)!
+      prompts.push(current.prompt)
+      // Each round is driven from its OWN opens_at rather than from a running clock:
+      // every finalisation rebases the round it opens, so a carried-forward instant
+      // would drift out of the window within two rounds.
+      let at = new Date(current.opensAt.getTime() + 60_000)
+      adasFilm = await pick(ada, film({ tmdbId: 100 + round, title: `A${round}` }), at, current.id)
+      gracesFilm = await pick(
+        grace,
+        film({ tmdbId: 200 + round, title: `B${round}` }),
+        at,
+        current.id,
+      )
+      alansFilm = await pick(
+        alan,
+        film({ tmdbId: 300 + round, title: `C${round}` }),
+        at,
+        current.id,
+      )
+      await exampleD(current.id)
+      at = new Date(at.getTime() + 22 * 24 * 60 * 60 * 1000)
+      await finaliseRound(harness.db, current.id, at)
+    }
+
+    expect(prompts).toEqual(['best heist movie', 'best sequel', 'best film under 90 minutes'])
+    // Round 4 exists and is unworded: the queue ran out, so SPEC.md § Edge cases takes
+    // over again and the season stalls in `scheduled` until somebody writes one.
+    const all = await listRounds(harness.db, seasonId)
+    expect(all[3]!.prompt).toBeNull()
+    expect((await readSeason()).plannedPrompts).toEqual([])
+  })
+
+  it('never overwrites a prompt a round already has', async () => {
+    // A queue is a plan; a prompt on a row is a decision that has been taken. A
+    // commissioner who appended and worded round 2 by hand must get what they wrote,
+    // and the queue entry must still be there for round 3.
+    await leagueWithQueue(['from the queue'])
+    await appendRound(harness.db, seasonId, { prompt: 'written by hand', now: whileVoting })
+    await exampleD()
+    await finaliseRound(harness.db, roundOne.id, whileVoting)
+
+    const all = await listRounds(harness.db, seasonId)
+    expect(all[1]!.prompt).toBe('written by hand')
+    expect((await readSeason()).plannedPrompts).toEqual(['from the queue'])
+  })
+
   it('rebases a round the commissioner already appended rather than adding a second', async () => {
     await appendRound(harness.db, seasonId, { prompt: 'best sequel', now: whileVoting })
     await exampleD()
@@ -260,7 +370,6 @@ describe('what finalisation opens next', () => {
     expect(all[1]!.opensAt.getTime()).toBe(whileVoting.getTime())
     expect(all[1]!.originalSubmissionDeadline.getTime()).toBeGreaterThan(whileVoting.getTime())
   })
-
 })
 
 describe('the season’s own ending', () => {
@@ -287,7 +396,12 @@ describe('the season’s own ending', () => {
         at,
         current.id,
       )
-      alansFilm = await pick(alan, film({ tmdbId: 300 + round, title: `C${round}` }), at, current.id)
+      alansFilm = await pick(
+        alan,
+        film({ tmdbId: 300 + round, title: `C${round}` }),
+        at,
+        current.id,
+      )
       await exampleD(current.id)
       // 21 local days of watching, then a ballot each closes voting early.
       at = new Date(at.getTime() + 22 * 24 * 60 * 60 * 1000)

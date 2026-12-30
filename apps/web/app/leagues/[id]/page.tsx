@@ -18,6 +18,7 @@ import { Leaderboard } from './leaderboard'
 import { InvitePanel } from './invite-panel'
 import { Roster, type RosterMember } from './roster'
 import { RoundPanel } from './round-panel'
+import { RoundsAhead } from './rounds-ahead'
 import { SeasonSetup } from './season-setup'
 import { PageShell } from '@/app/shell'
 import { Bar, ListSkeleton, Loading, Panel } from '@/app/skeleton'
@@ -218,6 +219,51 @@ async function RoundAndTable({
             ? `${membersNeeded} more ${membersNeeded === 1 ? 'member' : 'members'} before a season can start.`
             : 'Enough members to start a season.'}
         </p>
+      )}
+
+      {/*
+        Only while a season is running: between seasons there are no rounds ahead, and
+        `SeasonSetup` above is where the next season's are written. Placed under the
+        round rather than in the aside, because it belongs to the same column as the
+        thing it is the future of -- the aside is the league's furniture, which changes
+        between seasons and not during one.
+      */}
+      {current && (
+        <RoundsAhead
+          /**
+           * **Keyed on the queue's contents, which is what makes the compare-and-swap
+           * in `PATCH /api/seasons/:id` actually hold.**
+           *
+           * `RoundsAhead` seeds its draft from this prop with `useState`, and a
+           * `useState` initialiser runs once. Five components on this page call
+           * `router.refresh()`, and a refresh re-renders with a new `prompts` prop
+           * while the draft survives -- so a finalisation that pops the head (which a
+           * refresh's own server render can perform, since finalisation is lazy) left
+           * the form holding a list containing a prompt the league had just played,
+           * while sending a *fresh* `expectedPrompts`. The swap compared new against
+           * new, matched, and wrote the stale draft back. The guard defeated by the
+           * component it was guarding.
+           *
+           * A changed key remounts, which reseeds the draft from what the server
+           * actually holds. Unchanged queue, unchanged key, so typing survives every
+           * refresh that did not move it. It also settles the Save button after a
+           * save: `validatePrompt` collapses whitespace, so a draft of "a  b" and a
+           * stored "a b" would otherwise never compare equal and the button would
+           * never re-disable.
+           *
+           * NUL as the separator and not a space: a space would give `['a b']` and
+           * `['a', 'b']` the same key, and `validatePrompt` refuses control characters
+           * so a NUL cannot appear inside a prompt.
+           */
+          key={current.season.plannedPrompts.join('\u0000')}
+          seasonId={current.season.id}
+          // The round after the last one that exists. The queue feeds rounds that have
+          // not been written yet, and the live round is `current.round.index`, so the
+          // first entry is the one after it.
+          nextRoundIndex={current.round.index + 1}
+          prompts={current.season.plannedPrompts}
+          viewerIsCommissioner={isCommissioner}
+        />
       )}
 
       {standings ? (

@@ -6,7 +6,8 @@ import { displayNameMaxLength, validateDisplayName } from '@movie-league/core'
 
 import { POST as sendCode } from '@/app/api/auth/code/route'
 import { POST as verifyCode } from '@/app/api/auth/verify/route'
-import { PATCH as updateMe } from '@/app/api/me/route'
+import { GET as readMe, PATCH as updateMe } from '@/app/api/me/route'
+import { POST as signOut } from '@/app/api/auth/sign-out/route'
 
 let harness: TestDb
 
@@ -20,6 +21,7 @@ beforeEach(async () => {
     data: { user: { id: ada, email: 'ada@example.com' } },
     error: null,
   }
+  state.auth.signOutCalls = []
   asUser(null)
 })
 
@@ -199,6 +201,58 @@ describe('POST /api/auth/verify', () => {
       expect(response.status).toBe(200)
     },
   )
+})
+
+describe('GET /api/me', () => {
+  it('answers with the caller’s own id and display name', async () => {
+    await harness.db.insert(profiles).values({ id: ada, displayName: 'Ada' })
+    asUser(ada)
+
+    const { status, body } = await read(await readMe())
+    expect(status).toBe(200)
+    expect(body).toEqual({ userId: ada, displayName: 'Ada' })
+  })
+
+  it('carries nothing but those two fields', async () => {
+    // The header menu is a client component and this is how it learns whose it is, so
+    // whatever this returns is in a browser. An email address or a league list would
+    // be a widening nobody asked for.
+    await harness.db.insert(profiles).values({ id: ada, displayName: 'Ada' })
+    asUser(ada)
+
+    const { body } = await read(await readMe())
+    expect(Object.keys(body as object).sort()).toEqual(['displayName', 'userId'])
+  })
+
+  it('refuses a caller with no session', async () => {
+    asUser(null)
+    expect((await read(await readMe())).status).toBe(401)
+  })
+})
+
+describe('POST /api/auth/sign-out', () => {
+  it('ends the session locally, not on every device the member owns', async () => {
+    // Supabase's default scope is 'global', which revokes every refresh token the
+    // user holds. Nobody pressing a "Sign out" button in one tab is asking to be
+    // signed out of their phone, and doing it to them quietly is not how this app
+    // would offer that if it ever did.
+    asUser(ada)
+    const response = await read(await signOut())
+
+    expect(response.status).toBe(200)
+    expect(state.auth.signOutCalls).toEqual(['local'])
+  })
+
+  it('answers 200 for a caller who was never signed in', async () => {
+    // "You are signed out" is true either way, and a client that has already lost its
+    // cookies should not be handed an error for asking to lose them. A 401 here would
+    // also hand an unauthenticated caller a working session oracle.
+    asUser(null)
+    const response = await read(await signOut())
+
+    expect(response.status).toBe(200)
+    expect(state.auth.signOutCalls).toEqual(['local'])
+  })
 })
 
 describe('PATCH /api/me', () => {

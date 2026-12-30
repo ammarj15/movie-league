@@ -206,9 +206,7 @@ const resultsFor = async (userId: string, round = roundId) => {
 
 const roundFor = async (userId: string) => {
   asUser(userId)
-  const { status, body, raw } = await read(
-    await roundRoute(getRequest(), params({ id: roundId })),
-  )
+  const { status, body, raw } = await read(await roundRoute(getRequest(), params({ id: roundId })))
   return { status, raw, round: (body as { round: { phase: string } }).round }
 }
 

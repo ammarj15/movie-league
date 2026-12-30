@@ -42,13 +42,13 @@ export const state: {
   db: Db
   userId: string | null
   clock: MutableClock
-  auth: { signInWithOtp: unknown; verifyOtp: unknown }
+  auth: { signInWithOtp: unknown; verifyOtp: unknown; signOutCalls: (string | null)[] }
   notifier: typeof notifier
 } = {
   db: null as unknown as Db,
   userId: null,
   clock: mutableClock(testClockStart),
-  auth: { signInWithOtp: null, verifyOtp: null },
+  auth: { signInWithOtp: null, verifyOtp: null, signOutCalls: [] },
   notifier,
 }
 

@@ -1,4 +1,4 @@
-import { validateLeagueName, validateSeasonSettings } from '@movie-league/core'
+import { validatePrompt, validateSeasonSettings } from '@movie-league/core'
 import { listSeasons, SeasonError, startSeason } from '@movie-league/db'
 import { getDb } from '@/lib/db'
 import { now } from '@/lib/clock'
@@ -18,6 +18,20 @@ import { buildStandings } from '@/lib/api/standings'
 
 interface Context {
   params: Promise<{ id: string }>
+}
+
+/**
+ * Everything up to the last non-blank entry.
+ *
+ * The form sends one field per planned round whether or not it was filled in, so a
+ * commissioner who worded the first three of six sends three strings and three empty
+ * ones. Those three are not a refusal and not a queue of empties either -- they are
+ * "I stopped here", and the queue should end where they did.
+ */
+function dropTrailingBlanks(values: readonly string[]): string[] {
+  let end = values.length
+  while (end > 0 && (values[end - 1] ?? '').trim().length === 0) end -= 1
+  return values.slice(0, end)
 }
 
 /**
@@ -86,23 +100,61 @@ export async function POST(request: Request, context: Context): Promise<Response
   const prompt = stringField(body, 'prompt')
   if (prompt === null) return badRequest('A prompt for round 1 is required.')
 
+  /**
+   * Prompts for rounds 2 onwards, which beta asked for: a commissioner who has the
+   * season in their head on a Sunday afternoon should not have to come back once a
+   * month to type one line.
+   *
+   * Optional, and a short list is fine. Omitting it entirely is the behaviour this
+   * route had before, and a league that prefers to decide month to month keeps it.
+   * Trailing blanks are dropped rather than refused -- the form renders one field per
+   * planned round, and leaving the last three empty is a perfectly clear way to say
+   * "I have thought three rounds ahead".
+   */
+  const laterPrompts = body.laterPrompts ?? []
+  if (!Array.isArray(laterPrompts) || laterPrompts.some((one) => typeof one !== 'string')) {
+    return badRequest('laterPrompts must be a list of strings.')
+  }
+  // A gap in the MIDDLE is refused rather than closed up, and that is the point of
+  // doing this here rather than filtering: the queue is positional, so silently
+  // removing round 3's blank would move round 4's prompt onto round 3 and hand the
+  // commissioner a season worded one round out of step with the one they wrote.
+  const queued = dropTrailingBlanks(laterPrompts as string[])
+  if (queued.some((one) => one.trim().length === 0)) {
+    return badRequest('A round cannot be left blank with a worded round after it.')
+  }
+
   const dropLowest = body.dropLowest
   if (typeof dropLowest !== 'boolean') return badRequest('dropLowest must be true or false.')
 
   const plannedRounds = body.plannedRounds
   if (typeof plannedRounds !== 'number') return badRequest('plannedRounds must be a number.')
 
+  // More prompts than rounds is a mistake worth naming rather than truncating: the
+  // commissioner picked a length and then wrote past it, and one of the two is wrong.
+  // `plannedRounds` is still only "a number" here -- whether it is a LEGAL number is
+  // `validateSeasonSettings`'s job below -- but a count is all this comparison needs.
+  if (queued.length > plannedRounds - 1) {
+    return badRequest(
+      `A season of ${plannedRounds} rounds has ${plannedRounds - 1} after the first.`,
+    )
+  }
+
   let settings
   try {
     // A prompt is a free-text line shown on every round page, so it gets the same
-    // normalisation and the same control-character refusal a league name does.
+    // normalisation and the same control-character refusal a league name does -- but
+    // through `validatePrompt`, which allows 120 characters and says "prompt" when it
+    // refuses. This route called `validateLeagueName` until beta, so a commissioner
+    // whose prompt ran past 60 characters was told a league name was too long.
     settings = {
       ...validateSeasonSettings({
         plannedRounds,
         dropLowest,
         activeMembers: league.memberCount,
       }),
-      prompt: validateLeagueName(prompt),
+      prompt: validatePrompt(prompt),
+      laterPrompts: queued.map(validatePrompt),
     }
   } catch (error) {
     return badRequestFrom(error)

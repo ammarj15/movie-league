@@ -78,6 +78,13 @@
       "when": 1798485516386,
       "tag": "0010_notifications",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1798582714803,
+      "tag": "0011_season_prompt_queue",
+      "breakpoints": true
     }
   ]
 }

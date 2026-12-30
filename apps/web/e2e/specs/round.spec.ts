@@ -31,8 +31,10 @@ test('a round from the first search to the published results', async ({ browser 
     await expect(ada.page.getByText('best film about a long drive')).toBeVisible()
     await expect(ada.page.getByText('0 of 3 films are in.')).toBeVisible()
 
+    // No button to press: beta asked for results while typing, so filling the box is
+    // the whole interaction. The 300ms debounce means the assertion below is the
+    // first thing that waits, which Playwright's auto-waiting already handles.
     await ada.page.getByLabel('Search for a film').fill(anvilLight.title)
-    await ada.page.getByRole('button', { name: 'Search TMDB' }).click()
 
     // The proxy is what answered: the browser never holds the TMDB token, and the
     // fixture refuses a request that arrives without it.

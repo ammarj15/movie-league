@@ -3,8 +3,26 @@
 /* eslint-disable @next/next/no-img-element */
 
 import { useRouter } from 'next/navigation'
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ApiError, del, send } from '@/lib/client/api'
+
+/**
+ * How long the member has to stop typing before we ask TMDB.
+ *
+ * Beta asked for results while typing, and the naive version of that is one request per
+ * keystroke: "collateral" is eleven, of which ten are thrown away. 300ms is the pause
+ * between words rather than between letters, so a whole title costs one or two requests
+ * -- which matters because this proxy sits on our TMDB rate limit, shared by everyone
+ * in every league, and because `max: 1` means our own requests queue behind each other.
+ */
+const searchDebounceMs = 300
+
+/**
+ * Below this, searching is not useful enough to be worth a round trip: "h" matches
+ * several thousand films and ranks them by TMDB's popularity, which is a list of
+ * blockbusters rather than an answer. The member is still typing a title.
+ */
+const minQueryLength = 2
 
 /** TMDB's image CDN. Public, and useless without a film path -- no key is involved. */
 const posterUrl = (path: string | null): string | null =>
@@ -58,40 +76,98 @@ export interface RoundSubmissionView {
 export function SubmissionPanel({ round }: { round: RoundSubmissionView }) {
   const router = useRouter()
   const [query, setQuery] = useState('')
-  const [results, setResults] = useState<SearchResult[] | null>(null)
-  const [searching, setSearching] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [pending, setPending] = useState<{ film: SearchResult; overlaps: Overlap[] } | null>(null)
 
+  /**
+   * The last answer, and the query it was an answer TO.
+   *
+   * Carrying the query is what lets everything below be derived rather than cleared,
+   * and that is not a style preference: the lint rule this file is under -- React's own
+   * `set-state-in-effect` -- refuses a `setResults(null)` inside the debounce effect,
+   * and it is right to. State that has to be reset whenever another piece of state
+   * changes was never independent state. Tag the answer with its question instead and
+   * the stale case answers itself.
+   */
+  const [answer, setAnswer] = useState<{
+    query: string
+    results: SearchResult[] | null
+    error: string | null
+  } | null>(null)
+
   // Only the newest search may write to the list. Without this, a slow "he" landing
-  // after a fast "heat" replaces the right answers with stale ones.
+  // after a fast "heat" replaces the right answers with stale ones. It mattered when
+  // searching was a button; now that every pause in typing starts one, it is the
+  // difference between a working list and a flickering one.
   const searchId = useRef(0)
 
   const waiting = round.activeMembers - round.submissionCount
 
-  const search = async (event: React.FormEvent) => {
-    event.preventDefault()
-    const typed = query.trim()
-    if (typed.length === 0) return
+  const typed = query.trim()
+  const tooShort = typed.length < minQueryLength
+  // Derived, all three. `answer.query !== typed` means the member has typed on since
+  // this answer was asked for, so it describes a different question and must not be
+  // shown -- which is also exactly the state the UI should call "searching".
+  const current = answer?.query === typed ? answer : null
+  const results = tooShort ? null : (current?.results ?? null)
+  const searchError = tooShort ? null : (current?.error ?? null)
+  const searching = !tooShort && current === null
 
-    const mine = ++searchId.current
-    setSearching(true)
-    setError(null)
+  const runSearch = async (forQuery: string, mine: number, signal: AbortSignal) => {
     try {
       const body = await send<{ results: SearchResult[] }>(
-        `/api/rounds/${round.id}/search?q=${encodeURIComponent(typed)}`,
+        `/api/rounds/${round.id}/search?q=${encodeURIComponent(forQuery)}`,
         'GET',
+        undefined,
+        signal,
       )
-      if (mine === searchId.current) setResults(body.results)
-    } catch (caught) {
       if (mine === searchId.current) {
-        setError(caught instanceof Error ? caught.message : 'Could not search for films.')
+        setAnswer({ query: forQuery, results: body.results, error: null })
       }
-    } finally {
-      if (mine === searchId.current) setSearching(false)
+    } catch (caught) {
+      // An abort is this component cancelling itself, not a failure the member has any
+      // use for hearing about. Without this check every keystroke would paint an error
+      // under the box for the 300ms before the next one replaces it.
+      if (signal.aborted || mine !== searchId.current) return
+      setAnswer({
+        query: forQuery,
+        results: null,
+        error: caught instanceof Error ? caught.message : 'Could not search for films.',
+      })
     }
   }
+
+  /**
+   * Search as the member types, which is the whole of beta's fifth finding: pressing a
+   * button to see films is a step nobody expects from a search box in 2026.
+   *
+   * The debounce lives here rather than around the input's `onChange` so the timer is
+   * keyed to the *query* and not to the event: a query the member types, deletes and
+   * retypes inside 300ms costs one request, and the cleanup below cancels the rest.
+   * The effect sets no state of its own -- see `answer` above for why that matters.
+   */
+  useEffect(() => {
+    if (tooShort) return
+
+    const controller = new AbortController()
+    const mine = ++searchId.current
+    const timer = setTimeout(() => {
+      void runSearch(typed, mine, controller.signal)
+    }, searchDebounceMs)
+
+    // Both, and in this order. Clearing the timer covers a keystroke inside the
+    // debounce window; aborting covers one after the request has already left, which
+    // is most of them on a slow connection.
+    return () => {
+      clearTimeout(timer)
+      controller.abort()
+    }
+    // `runSearch` is deliberately absent: it closes over nothing that changes but
+    // `round.id`, which is listed, and including it would re-run the effect on every
+    // render -- a new request per keystroke, which is the thing the debounce is for.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [typed, tooShort, round.id])
 
   const pick = async (film: SearchResult, acknowledgeOverlap = false) => {
     setBusy(true)
@@ -102,7 +178,10 @@ export function SubmissionPanel({ round }: { round: RoundSubmissionView }) {
         ...(acknowledgeOverlap ? { acknowledgeOverlap: true } : {}),
       })
       setPending(null)
-      setResults(null)
+      // Clearing the query is now all it takes: the list is derived from whether the
+      // last answer still matches what is in the box, so an empty box has no results
+      // by construction. `setAnswer(null)` as well would be belt and braces over a
+      // thing that cannot happen.
       setQuery('')
       router.refresh()
     } catch (caught) {
@@ -163,7 +242,13 @@ export function SubmissionPanel({ round }: { round: RoundSubmissionView }) {
         )}
       </div>
 
-      <form onSubmit={search} className="flex flex-col gap-2">
+      {/*
+        Still a form, with nothing to submit. The effect above does the searching, so
+        the only job left here is to swallow Enter: a lone input inside no form at all
+        is fine, but a phone's "go" key on a bare input in a page that has other forms
+        is a reload waiting to happen. `onSubmit` preventing default is what stops it.
+      */}
+      <form onSubmit={(event) => event.preventDefault()} className="flex flex-col gap-2">
         <label className="flex flex-col gap-1">
           <span className="text-sm opacity-70">Search for a film</span>
           <input
@@ -172,16 +257,27 @@ export function SubmissionPanel({ round }: { round: RoundSubmissionView }) {
             placeholder="heat"
             // `search` so phone keyboards offer a search key rather than a return key.
             type="search"
+            autoComplete="off"
             className="border-ink/20 min-h-12 rounded-lg border px-3 text-base"
           />
         </label>
-        <button
-          type="submit"
-          disabled={searching || query.trim().length === 0}
-          className="border-ink/20 min-h-12 rounded-lg border px-4 text-base font-medium disabled:opacity-50"
-        >
-          {searching ? 'Searching…' : 'Search TMDB'}
-        </button>
+
+        {/*
+          `aria-live="polite"` because the results now arrive without anybody pressing
+          anything. A sighted member sees the list appear; a screen reader otherwise
+          gets no announcement at all, since nothing took focus and nothing was
+          submitted. Polite rather than assertive: it should wait its turn behind
+          whatever the member is reading, and it will be superseded in 300ms anyway.
+        */}
+        <p aria-live="polite" className="min-h-5 text-xs opacity-60">
+          {tooShort
+            ? `Type at least ${minQueryLength} letters of a title.`
+            : searching
+              ? 'Searching TMDB…'
+              : searchError
+                ? ''
+                : `${results?.length ?? 0} ${results?.length === 1 ? 'film' : 'films'} found.`}
+        </p>
       </form>
 
       {/*
@@ -222,9 +318,22 @@ export function SubmissionPanel({ round }: { round: RoundSubmissionView }) {
         </div>
       )}
 
+      {/*
+        Two alerts, not one. `error` is something the member DID -- picking a film,
+        withdrawing one -- and `searchError` is something that happened while they
+        typed. Folding them into one state meant a failed search wiped the message
+        explaining why the pick before it was refused, which is the message they were
+        in the middle of acting on.
+      */}
       {error && (
         <p role="alert" className="text-sm text-red-600 dark:text-red-400">
           {error}
+        </p>
+      )}
+
+      {searchError && (
+        <p role="alert" className="text-sm text-red-600 dark:text-red-400">
+          {searchError}
         </p>
       )}
 

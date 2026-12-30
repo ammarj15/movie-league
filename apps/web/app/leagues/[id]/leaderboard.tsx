@@ -104,7 +104,9 @@ function summary(standings: StandingsView): string {
     return `${played} played. Too few to decide a champion, so none was recorded.`
   }
   if (standings.dropApplied) {
-    return over ? `${played} played, each player's lowest dropped.` : `${played}, each player's lowest dropped.`
+    return over
+      ? `${played} played, each player's lowest dropped.`
+      : `${played}, each player's lowest dropped.`
   }
   // Asked BEFORE "the season is over", not after. A finished season with the setting
   // switched off was being told there were "too few rounds for a drop" -- true of a

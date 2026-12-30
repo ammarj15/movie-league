@@ -1,13 +1,12 @@
 import Link from 'next/link'
 import { redirect } from 'next/navigation'
 import { Suspense } from 'react'
-import { getProfile, listLeaguesForUser } from '@movie-league/db'
+import { listLeaguesForUser } from '@movie-league/db'
 import { getSessionUserId } from '@/lib/auth'
 import { getDb } from '@/lib/db'
 import { PageShell } from '@/app/shell'
-import { Bar, ListSkeleton, Loading } from '@/app/skeleton'
+import { ListSkeleton, Loading } from '@/app/skeleton'
 import { CreateLeagueForm } from './create-league-form'
-import { DisplayNameForm } from './display-name-form'
 
 /**
  * Reads through the same query layer the API route uses, rather than fetching our own
@@ -44,43 +43,23 @@ export default async function LeaguesPage() {
         <CreateLeagueForm />
       </section>
 
-      <Suspense
-        fallback={
-          <Loading>
-            <div className="flex flex-col gap-3">
-              <Bar className="h-5 w-24" />
-              <Bar className="h-12 w-full" />
-            </div>
-          </Loading>
-        }
-      >
-        <YourName userId={userId} />
-      </Suspense>
+      {/*
+        The other half of "how do I get into a league", and missing until beta. `/join`
+        and `/join/[code]` have worked since M3; nothing linked to them, so a member
+        holding a code had nowhere to type it. It is also in the header menu, which is
+        where somebody already in a league will look -- this is for the page a member
+        with no leagues lands on, where it is the only thing they can do.
+      */}
+      <section className="flex flex-col gap-3">
+        <h2 className="text-base font-medium">Been invited to one?</h2>
+        <Link
+          href="/join"
+          className="border-ink/20 flex min-h-12 items-center justify-center rounded-lg border px-4 text-base font-medium"
+        >
+          Join a league with a code
+        </Link>
+      </section>
     </PageShell>
-  )
-}
-
-/**
- * Last on the page, and last in the source order, which is the same thing here: it is a
- * setting, read once and changed rarely, and the two things above it are why anyone came.
- *
- * `null` when the profile is missing rather than an empty form. A session with no
- * profile row cannot happen -- verifying a code ensures one -- and if it somehow did,
- * every other page would already be broken in a louder way than this one.
- */
-async function YourName({ userId }: { userId: string }) {
-  const profile = await getProfile(getDb(), userId)
-  if (!profile) return null
-
-  return (
-    <section className="flex flex-col gap-3">
-      <h2 className="text-base font-medium">Your name</h2>
-      <p className="text-sm opacity-70">
-        What every roster, leaderboard and results table calls you — including rounds that have
-        already finished.
-      </p>
-      <DisplayNameForm current={profile.displayName} />
-    </section>
   )
 }
 

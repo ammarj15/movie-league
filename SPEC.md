@@ -58,7 +58,12 @@ a conservation check (points awarded must equal points received).
 2. They become the **commissioner**.
 3. They set season length (4–8 rounds, default 6) and whether to **drop each player's lowest
    round** (on by default, labelled "recommended").
-4. They write the prompt for at least round 1.
+4. They write the prompt for at least round 1, and for as many of the later rounds as they
+   have in mind. Prompts for rounds that do not exist yet wait in a queue on the season
+   (`seasons.planned_prompts`) and are taken as each round is written; the queue stays
+   editable for every round that has not opened. A round reached with an empty queue is
+   unworded, and the stall in § Edge cases applies as before — it is now a choice rather
+   than the only option.
 5. They get an invite link and a short join code.
 
 ### Join a league
@@ -753,6 +758,20 @@ seasons             id, league_id, number, planned_rounds, drop_lowest (bool),
                     -- planned_rounds counts COUNTING rounds only: a commissioner adding
                     -- a round increments it; an auto-appended replacement for a
                     -- cancelled/expired round does not.
+                    planned_prompts (text[], default '{}')
+                    -- Prompts for rounds that have NOT been written yet, oldest first.
+                    -- Rounds materialise one at a time -- N+1 when N finalises -- so
+                    -- there is nowhere to put round 4's prompt in January. This is
+                    -- where it waits; finalisation takes the head as it writes or
+                    -- rebases the next round, and only when that round has no prompt
+                    -- of its own. An empty queue is the ordinary state and is exactly
+                    -- the behaviour that predates the column.
+                    -- NOT "write all N rounds up front with their prompts": phase is
+                    -- derived, `scheduled` holds only while now < opens_at, and
+                    -- finalisation rebases the NEXT round alone. Rounds 3..N would sit
+                    -- on placeholder timestamps, and one extension to round 1 pushes
+                    -- the chain past them -- at which point round 3 derives as
+                    -- `submitting` beside round 2. See DECISIONS.md.
 
 rounds              id, season_id, index, prompt (nullable until set),
                     opens_at, submission_closes_at, voting_opens_at, voting_closes_at,
@@ -964,7 +983,14 @@ touching data. A mobile client calls exactly the same endpoints.
 ```
 POST   /api/auth/code                 send a 6-digit sign-in code
 POST   /api/auth/verify               exchange code for a session
+GET    /api/me                        my id and display name. Added in beta for the
+                                      header's account menu, which cannot read the
+                                      profile directly: `app/shell.tsx` is rendered by
+                                      two 'use client' files and therefore ships to the
+                                      browser.
 PATCH  /api/me                        set or change my display name
+POST   /api/auth/sign-out             end this session. Local scope only -- it does not
+                                      revoke the member's other devices.
 
 GET    /api/leagues                   leagues I belong to
 POST   /api/leagues                   create a league (I become commissioner)
@@ -990,6 +1016,14 @@ POST   /api/leagues/:id/seasons       commissioner: configure and start a season
                                       Requires >= 3 active members. Round 1 opens for
                                       submissions IMMEDIATELY unless `opens_at` is given,
                                       which is the moment the roster and drop-lowest lock.
+PATCH  /api/seasons/:id               commissioner: rewrite `planned_prompts`, the
+                                      prompts for rounds that have not been written yet.
+                                      The whole list at once, because every finalisation
+                                      pops the head and an index into it is not stable.
+                                      Refused once the season has finished. It can only
+                                      ever change a round nobody has seen -- a round that
+                                      exists owns its own prompt and is edited through
+                                      PATCH /api/rounds/:id, which refuses once it opens.
 POST   /api/seasons/:id/rounds        commissioner: append a round mid-season (max 8)
 POST   /api/seasons/:id/end           commissioner: end a season early. Rejected while
                                       the current round is `watching` or `voting`.
